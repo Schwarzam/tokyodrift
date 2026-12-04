@@ -1,0 +1,23 @@
+[Unit]
+Description=Telinha automotive dashboard
+After=systemd-udevd.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+DynamicUser=yes
+SupplementaryGroups=video render input
+RuntimeDirectory=telinha
+RuntimeDirectoryMode=0700
+Environment=XDG_RUNTIME_DIR=/run/telinha
+Environment=QT_QPA_PLATFORM=eglfs
+Environment=QT_QPA_EGLFS_INTEGRATION=eglfs_kms
+Environment=QT_QPA_EGLFS_HIDECURSOR=1
+EnvironmentFile=-/etc/default/telinha
+WorkingDirectory=/opt/telinha
+ExecStart=/usr/bin/python3 -u /opt/telinha/main.py
+Restart=on-failure
+RestartSec=3s
+
+[Install]
+WantedBy=multi-user.target
