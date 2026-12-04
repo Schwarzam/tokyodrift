@@ -1,0 +1,205 @@
+"""Small BlueZ agent for one user-initiated discovery or pairing operation."""
+import json
+import signal
+import sys
+
+import dbus
+import dbus.service
+from dbus.mainloop.glib import DBusGMainLoop
+from gi.repository import GLib
+
+BLUEZ = "org.bluez"
+AGENT = BLUEZ + ".Agent1"
+AGENT_PATH = "/org/telinha/PairingAgent"
+
+
+def report(kind, value):
+    print(json.dumps({"kind": kind, "value": value}), flush=True)
+
+
+class Rejected(dbus.DBusException):
+    _dbus_error_name = BLUEZ + ".Error.Rejected"
+
+
+class PairingAgent(dbus.service.Object):
+    pending = None
+
+    stop = None
+
+    def confirm(self, value, accept, reject):
+        if self.pending:
+            reject(Rejected("Another confirmation is pending"))
+            return
+        self.pending = (accept, reject)
+        report("confirm", value)
+
+    @dbus.service.method(AGENT, in_signature="ou", out_signature="",
+                         async_callbacks=("accept", "reject"))
+    def RequestConfirmation(self, device, passkey, accept, reject):
+        self.confirm(f"{passkey:06d}", accept, reject)
+
+    @dbus.service.method(AGENT, in_signature="o", out_signature="",
+                         async_callbacks=("accept", "reject"))
+    def RequestAuthorization(self, device, accept, reject):
+        self.confirm("pairing", accept, reject)
+
+    @dbus.service.method(AGENT, in_signature="oun", out_signature="")
+    def DisplayPasskey(self, device, passkey, entered):
+        report("display", f"{passkey:06d}")
+
+    @dbus.service.method(AGENT, in_signature="", out_signature="")
+    def Cancel(self):
+        if self.pending:
+            self.pending[1](Rejected("Pairing canceled"))
+            self.pending = None
+            report("dismiss", "")
+
+    @dbus.service.method(AGENT, in_signature="", out_signature="")
+    def Release(self):
+        self.Cancel()
+
+    def answer(self, channel, condition):
+        answer = channel.readline().strip() if condition & GLib.IO_IN else ""
+        if not answer or answer == "cancel":
+            self.Cancel()
+            if self.stop:
+                self.stop()
+            return False
+        if self.pending:
+            accept, reject = self.pending
+            self.pending = None
+            if answer == "yes":
+                accept()
+            else:
+                reject(Rejected("Passkey rejected"))
+        return True
+
+
+def discoverable(bus, objects):
+    adapter_path, properties = next(
+        (path, record[BLUEZ + ".Adapter1"])
+        for path, record in objects.GetManagedObjects().items()
+        if BLUEZ + ".Adapter1" in record
+    )
+    if not properties["Powered"]:
+        raise RuntimeError("Bluetooth is off. Turn on the Pi's adapter first.")
+
+    manager = dbus.Interface(bus.get_object(BLUEZ, "/org/bluez"), BLUEZ + ".AgentManager1")
+    adapter = dbus.Interface(bus.get_object(BLUEZ, adapter_path), "org.freedesktop.DBus.Properties")
+    loop = GLib.MainLoop()
+    agent = PairingAgent(bus, AGENT_PATH)
+    agent.stop = loop.quit
+    paired = False
+
+    def device_changed(interface, changed, _invalidated, path):
+        nonlocal paired
+        if interface == BLUEZ + ".Device1" and changed.get("Paired") and path.startswith(adapter_path + "/"):
+            paired = True
+            loop.quit()
+
+    manager.RegisterAgent(AGENT_PATH, "DisplayYesNo")
+    saved = []
+    try:
+        manager.RequestDefaultAgent(AGENT_PATH)
+        bus.add_signal_receiver(device_changed, signal_name="PropertiesChanged",
+                                dbus_interface="org.freedesktop.DBus.Properties",
+                                bus_name=BLUEZ, path_keyword="path")
+        for key, value in (("DiscoverableTimeout", dbus.UInt32(90)),
+                           ("PairableTimeout", dbus.UInt32(90)),
+                           ("Pairable", dbus.Boolean(True)),
+                           ("Discoverable", dbus.Boolean(True))):
+            adapter.Set(BLUEZ + ".Adapter1", key, value)
+            saved.append((key, properties[key]))
+        GLib.io_add_watch(sys.stdin, GLib.PRIORITY_DEFAULT, GLib.IO_IN | GLib.IO_HUP, agent.answer)
+        GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, loop.quit)
+        GLib.timeout_add_seconds(90, loop.quit)
+        report("visible", str(properties["Alias"]))
+        loop.run()
+        report("success", "Phone paired. Tap Refresh to connect." if paired else "Phone pairing closed")
+    finally:
+        agent.Cancel()
+        for key, previous in reversed(saved):
+            try:
+                adapter.Set(BLUEZ + ".Adapter1", key, previous)
+            except dbus.DBusException:
+                pass
+        manager.UnregisterAgent(AGENT_PATH)
+
+
+def main():
+    DBusGMainLoop(set_as_default=True)
+    bus = dbus.SystemBus()
+    objects = dbus.Interface(bus.get_object(BLUEZ, "/"), "org.freedesktop.DBus.ObjectManager")
+    action = sys.argv[1]
+
+    if action == "discoverable":
+        discoverable(bus, objects)
+        return
+
+    if action == "scan":
+        adapter_path = next(path for path, found in objects.GetManagedObjects().items()
+                            if BLUEZ + ".Adapter1" in found)
+        adapter = dbus.Interface(bus.get_object(BLUEZ, adapter_path), BLUEZ + ".Adapter1")
+        loop = GLib.MainLoop()
+        adapter.StartDiscovery()
+        try:
+            GLib.timeout_add_seconds(7, loop.quit)
+            loop.run()
+            devices = []
+            for found in objects.GetManagedObjects().values():
+                device = found.get(BLUEZ + ".Device1")
+                if device and device.get("Adapter") == adapter_path and device.get("Name") and not device.get("Paired"):
+                    devices.append({"address": str(device["Address"]), "name": str(device["Name"])})
+            report("devices", devices)
+        finally:
+            adapter.StopDiscovery()
+        return
+
+    if action in {"Play", "Pause", "Next", "Previous"}:
+        players = [path for path, found in objects.GetManagedObjects().items()
+                   if BLUEZ + ".MediaPlayer1" in found]
+        if len(players) != 1:
+            raise RuntimeError("Connect one phone with Bluetooth media controls first.")
+        player = dbus.Interface(bus.get_object(BLUEZ, players[0]), BLUEZ + ".MediaPlayer1")
+        getattr(player, action)()
+        report("success", f"{action} sent to phone")
+        return
+
+    address = sys.argv[2]
+    device_path = next(path for path, found in objects.GetManagedObjects().items()
+                       if found.get(BLUEZ + ".Device1", {}).get("Address") == address)
+    device = dbus.Interface(bus.get_object(BLUEZ, device_path), BLUEZ + ".Device1")
+    manager = dbus.Interface(bus.get_object(BLUEZ, "/org/bluez"), BLUEZ + ".AgentManager1")
+    agent = PairingAgent(bus, AGENT_PATH)
+    manager.RegisterAgent(AGENT_PATH, "DisplayYesNo")
+    loop = GLib.MainLoop()
+    result = []
+
+    def complete(*error):
+        result.extend(error)
+        loop.quit()
+
+    def timeout():
+        result.append(RuntimeError("Pairing timed out"))
+        device.CancelPairing(reply_handler=lambda: None, error_handler=lambda error: None)
+        loop.quit()
+        return False
+
+    try:
+        GLib.io_add_watch(sys.stdin, GLib.PRIORITY_DEFAULT, GLib.IO_IN | GLib.IO_HUP, agent.answer)
+        GLib.timeout_add_seconds(60, timeout)
+        device.Pair(reply_handler=complete, error_handler=complete, timeout=65)
+        loop.run()
+        if result:
+            raise result[0]
+        report("success", "Phone paired. Tap Refresh to connect.")
+    finally:
+        manager.UnregisterAgent(AGENT_PATH)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (dbus.DBusException, RuntimeError, StopIteration) as error:
+        report("error", str(error) or "Bluetooth adapter or device unavailable")
+        sys.exit(1)

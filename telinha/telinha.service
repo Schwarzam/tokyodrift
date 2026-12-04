@@ -5,8 +5,10 @@ StartLimitIntervalSec=0
 
 [Service]
 Type=simple
-DynamicUser=yes
+User=telinha
 SupplementaryGroups=video render input
+CacheDirectory=telinha
+Environment=XDG_CACHE_HOME=/var/cache/telinha
 RuntimeDirectory=telinha
 RuntimeDirectoryMode=0700
 Environment=XDG_RUNTIME_DIR=/run/telinha

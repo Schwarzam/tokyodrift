@@ -7,15 +7,31 @@ from PyQt6.QtCore import QUrl
 from PyQt6.QtGui import QGuiApplication
 from PyQt6.QtQuick import QQuickView
 
-from telemetry import SimulatedSpeeduino, TelemetryModel
+from center import PhoneModel, load_route
+from maps import MapTiles
+from routing import RouteModel
+from wifi import WifiModel
+from telemetry import SharedDashTelemetry, SimulatedSpeeduino, TelemetryModel
 
 
 def create_view(model):
     view = QQuickView()
+    view.engine().quit.connect(QGuiApplication.quit)
     model.setParent(view)
     view.setResizeMode(QQuickView.ResizeMode.SizeRootObjectToView)
     view.rootContext().setContextProperty("telemetry", model)
-    source = Path(__file__).resolve().parent / "qml" / "Dashboard.qml"
+    phone = PhoneModel()
+    phone.setParent(view)
+    wifi = WifiModel(view)
+    view.rootContext().setContextProperty("wifi", wifi)
+    tiles = MapTiles(view)
+    view.rootContext().setContextProperty("mapTiles", tiles)
+    view.rootContext().setContextProperty("routing", RouteModel(tiles, view))
+    route, route_label = load_route()
+    view.rootContext().setContextProperty("phone", phone)
+    view.rootContext().setContextProperty("routeSegments", route)
+    view.rootContext().setContextProperty("routeLabel", route_label)
+    source = Path(__file__).resolve().parent / "qml" / "Center.qml"
     view.setSource(QUrl.fromLocalFile(str(source)))
     return view
 
@@ -28,7 +44,10 @@ def main():
         os.environ.setdefault("QT_QPA_PLATFORM", "eglfs")
         os.environ.setdefault("QT_QPA_EGLFS_INTEGRATION", "eglfs_kms")
     app = QGuiApplication([sys.argv[0], *qt_args])
-    model = TelemetryModel(SimulatedSpeeduino())
+    shared_path = os.environ.get("TELINHA_DASH_JSON")
+    source = SharedDashTelemetry(shared_path) if shared_path else SimulatedSpeeduino()
+    app.setApplicationName("telinha")
+    model = TelemetryModel(source)
     view = create_view(model)
     if view.status() != QQuickView.Status.Ready:
         return 1

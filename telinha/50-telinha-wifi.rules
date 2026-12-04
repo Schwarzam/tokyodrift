@@ -1,0 +1,9 @@
+polkit.addRule(function(action, subject) {
+    if (subject.user === "telinha" && [
+        "org.freedesktop.NetworkManager.wifi.scan",
+        "org.freedesktop.NetworkManager.network-control",
+        "org.freedesktop.NetworkManager.settings.modify.system"
+    ].indexOf(action.id) !== -1) {
+        return polkit.Result.YES;
+    }
+});

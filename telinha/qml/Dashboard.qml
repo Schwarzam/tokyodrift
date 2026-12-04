@@ -21,7 +21,9 @@ Rectangle {
         Text {
             x: 40
             y: 29
-            text: telemetry.paused ? "SPEEDUINO SIMULATION · PAUSED" : "SPEEDUINO SIMULATION"
+            text: telemetry.simulated
+                  ? (telemetry.paused ? "SPEEDUINO SIMULATION · PAUSED" : "SPEEDUINO SIMULATION")
+                  : (telemetry.available ? "LIVE DASH DATA" : "DASH DATA UNAVAILABLE")
             color: dashboard.accent
             font.pixelSize: 18
             font.bold: true
@@ -31,6 +33,7 @@ Rectangle {
         Rectangle {
             id: simulationButton
             objectName: "simulationButton"
+            visible: telemetry.simulated
             x: 1030
             y: 18
             width: 210
@@ -92,7 +95,7 @@ Rectangle {
 
                         Text {
                             objectName: modelData.key + "Value"
-                            text: telemetry[modelData.key]
+                            text: telemetry.available ? telemetry[modelData.key] : "—"
                             color: dashboard.ink
                             font.pixelSize: modelData.featured ? 84 : 62
                             font.bold: true
