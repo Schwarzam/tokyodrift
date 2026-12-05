@@ -8,15 +8,23 @@ from pathlib import Path
 
 from PyQt6.QtCore import QObject, QStandardPaths, QTimer, QUrl, pyqtProperty, pyqtSignal, pyqtSlot
 from PyQt6.QtNetwork import QNetworkAccessManager, QNetworkDiskCache, QNetworkReply, QNetworkRequest, QTcpSocket
+from .google_tiles import GoogleTiles
 
 
 class MapTiles(QObject):
     tileReady = pyqtSignal(str, str)
     tileFailed = pyqtSignal(str)
+    sourceReady = pyqtSignal()
+    sourceError = pyqtSignal(str)
+    attributionChanged = pyqtSignal()
+    sourceChanged = pyqtSignal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self._pack = os.environ.get("TELINHA_MAP_PACK")
+        google_key = os.environ.get("TELINHA_GOOGLE_MAPS_KEY") if not self._pack else None
+        self._provider = "offline" if self._pack else "google" if google_key else "osm"
+        self._generation = 0
         self._template = os.environ.get(
             "TELINHA_TILE_URL", "https://tile.openstreetmap.org/{z}/{x}/{y}.png"
         )
@@ -40,11 +48,17 @@ class MapTiles(QObject):
         self._memory = OrderedDict()
         self._pending = set()
         self.network = QNetworkAccessManager(self)
-        cache = QNetworkDiskCache(self.network)
-        cache_dir = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.CacheLocation)
-        cache.setCacheDirectory(str(Path(cache_dir) / "map-tiles"))
-        cache.setMaximumCacheSize(100 * 1024 * 1024)
-        self.network.setCache(cache)
+        self._google = GoogleTiles(self.network, google_key, self) if google_key else None
+        if self._google:
+            self._google.ready.connect(self._google_ready)
+            self._google.attributionChanged.connect(self.attributionChanged)
+            self._google.error.connect(self._google_error)
+        else:
+            cache = QNetworkDiskCache(self.network)
+            cache_dir = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.CacheLocation)
+            cache.setCacheDirectory(str(Path(cache_dir) / "map-tiles"))
+            cache.setMaximumCacheSize(100 * 1024 * 1024)
+            self.network.setCache(cache)
         if self._pack:
             try:
                 uri = Path(self._pack).resolve().as_uri() + "?mode=ro"
@@ -54,6 +68,15 @@ class MapTiles(QObject):
 
     positionChanged = pyqtSignal()
     gpsStatusChanged = pyqtSignal()
+
+    def _google_ready(self):
+        if self._provider == "google":
+            self.sourceReady.emit()
+
+    def _google_error(self, message):
+        if self._provider == "google":
+            self.selectSource("osm")
+            self.sourceError.emit("Google Maps unavailable · OpenStreetMap selected")
 
     def _connect_gps(self):
         self._gps_socket.connectToHost("127.0.0.1", 2947)
@@ -121,13 +144,42 @@ class MapTiles(QObject):
     def position(self):
         return self._position
 
-    @pyqtProperty(str, constant=True)
+    @pyqtProperty(str, notify=attributionChanged)
     def attribution(self):
+        if self._provider == "google":
+            return self._google.attribution
         return os.environ.get("TELINHA_MAP_ATTRIBUTION", "© OpenStreetMap contributors")
 
-    @pyqtProperty(str, constant=True)
+    @pyqtProperty(str, notify=sourceChanged)
     def sourceName(self):
-        return "Offline map pack" if self._pack else "Street map"
+        return "Offline map pack" if self._pack else "Google Maps" if self._provider == "google" else "OpenStreetMap"
+
+    @pyqtProperty(str, notify=sourceChanged)
+    def provider(self):
+        return self._provider
+
+    @pyqtProperty(bool, constant=True)
+    def googleAvailable(self):
+        return self._google is not None
+
+    @pyqtSlot(str)
+    def selectSource(self, provider):
+        if self._pack or provider not in {"osm", "google"}:
+            return
+        if provider == "google" and not self._google:
+            return
+        if provider == self._provider:
+            return
+        self._provider = provider
+        self._generation += 1
+        self._memory.clear()
+        self.sourceChanged.emit()
+        self.attributionChanged.emit()
+
+    @pyqtSlot(int, float, float, float, float)
+    def updateViewport(self, zoom, north, south, east, west):
+        if self._provider == "google":
+            self._google.set_viewport(zoom, north, south, east, west)
 
     @pyqtProperty("QVariantList", constant=True)
     def startPosition(self):
@@ -176,14 +228,20 @@ class MapTiles(QObject):
             if image:
                 self._remember(key, image)
             return image
-        if key not in self._pending:
-            url = self._template.replace("{z}", str(z)).replace("{x}", str(x)).replace("{y}", str(y))
-            request = QNetworkRequest(QUrl(url))
+        generation = self._generation
+        if (generation, key) not in self._pending:
+            if self._provider == "google":
+                url = self._google.tile_url(z, x, y)
+                if url is None:
+                    return ""
+            else:
+                url = QUrl(self._template.replace("{z}", str(z)).replace("{x}", str(x)).replace("{y}", str(y)))
+            request = QNetworkRequest(url)
             request.setRawHeader(b"User-Agent", b"Telinha/1.0 (Raspberry Pi center display)")
             request.setTransferTimeout(8000)
             reply = self.network.get(request)
-            self._pending.add(key)
-            reply.finished.connect(lambda: self._download_finished(key, reply))
+            self._pending.add((generation, key))
+            reply.finished.connect(lambda: self._download_finished(generation, key, reply))
         return ""
 
     def _offline_tile(self, z, x, y):
@@ -203,14 +261,18 @@ class MapTiles(QObject):
         if len(self._memory) > 64:
             self._memory.popitem(last=False)
 
-    def _download_finished(self, key, reply):
-        self._pending.discard(key)
+    def _download_finished(self, generation, key, reply):
+        self._pending.discard((generation, key))
+        if generation != self._generation:
+            reply.deleteLater()
+            return
         if reply.error() == QNetworkReply.NetworkError.NoError:
             data = bytes(reply.readAll())
             if len(data) <= 1024 * 1024:
                 image = self._image(data)
                 if image:
-                    self._remember(key, image)
+                    if self._provider != "google":
+                        self._remember(key, image)
                     self.tileReady.emit(key, image)
                     reply.deleteLater()
                     return

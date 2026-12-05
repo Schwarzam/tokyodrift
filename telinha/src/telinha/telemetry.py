@@ -1,57 +1,14 @@
-import json
-from os import fstat
-from pathlib import Path
-from dataclasses import dataclass
-from math import sin
-from time import monotonic, time
+from time import monotonic
 
 from PyQt6.QtCore import QObject, QTimer, pyqtProperty, pyqtSignal, pyqtSlot
-
-
-@dataclass(frozen=True)
-class Reading:
-    speed: int
-    rpm: int
-    coolant: int
-    throttle: int
-
-
-class SimulatedSpeeduino:
-    def read(self, seconds: float) -> Reading:
-        load = (1 + sin(seconds / 4)) / 2
-        return Reading(
-            speed=round(24 + 96 * load),
-            rpm=round(900 + 5000 * load),
-            coolant=round(87 + 4 * sin(seconds / 15)),
-            throttle=round(8 + 82 * load),
-        )
-
-
-class SharedDashTelemetry:
-    def __init__(self, filename):
-        self._path = Path(filename)
-
-    def read(self, seconds: float) -> Reading | None:
-        try:
-            with self._path.open(encoding="utf-8") as stream:
-                if abs(time() - fstat(stream.fileno()).st_mtime) > 2:
-                    return None
-                frame = json.loads(stream.read(4096))
-            keys = ("speed", "rpm", "coolant", "throttle")
-            if not isinstance(frame, dict) or any(type(frame.get(key)) is not int for key in keys):
-                return None
-            if frame["speed"] < 0 or frame["rpm"] < 0 or not 0 <= frame["throttle"] <= 100:
-                return None
-            return Reading(*(frame[key] for key in keys))
-        except (OSError, ValueError):
-            return None
+from .telemetry_sources import SimulatedSpeeduino, TelemetrySource
 
 
 class TelemetryModel(QObject):
     readingChanged = pyqtSignal()
     pausedChanged = pyqtSignal()
 
-    def __init__(self, source):
+    def __init__(self, source: TelemetrySource):
         super().__init__()
         self._source = source
         self._started = monotonic()
@@ -91,6 +48,22 @@ class TelemetryModel(QObject):
     def throttle(self):
         return self._reading.throttle if self.available else 0
 
+    @pyqtProperty(bool, notify=readingChanged)
+    def fuelAvailable(self):
+        return self.available and self._reading.fuel is not None
+
+    @pyqtProperty(int, notify=readingChanged)
+    def fuel(self):
+        return self._reading.fuel if self.fuelAvailable else 0
+
+    @pyqtProperty(bool, notify=readingChanged)
+    def leftTurn(self):
+        return self.available and self._reading.left_turn
+
+    @pyqtProperty(bool, notify=readingChanged)
+    def rightTurn(self):
+        return self.available and self._reading.right_turn
+
     @pyqtProperty(bool, notify=pausedChanged)
     def paused(self):
         return self._paused_at is not None
@@ -108,3 +81,20 @@ class TelemetryModel(QObject):
             self._paused_at = None
             self._timer.start()
         self.pausedChanged.emit()
+
+    def _refresh_simulation(self):
+        seconds = (self._paused_at if self.paused else monotonic()) - self._started
+        self._reading = self._source.read(seconds)
+        self.readingChanged.emit()
+
+    @pyqtSlot(str)
+    def setIndicator(self, side):
+        if self.simulated and side in {"left", "right", "hazard", "off"}:
+            self._source.set_indicator(side)
+            self._refresh_simulation()
+
+    @pyqtSlot(int)
+    def adjustFuel(self, delta):
+        if self.simulated:
+            self._source.adjust_fuel(delta)
+            self._refresh_simulation()

@@ -1,7 +1,6 @@
 import json
 import math
 import os
-import re
 import sys
 from pathlib import Path
 from xml.etree import ElementTree
@@ -16,16 +15,17 @@ class PhoneModel(QObject):
         super().__init__()
         self._devices = []
         self._status = "Refresh to find paired phones"
-        self._process = QProcess(self)
-        self._process.finished.connect(self._finished)
-        self._process.errorOccurred.connect(self._error)
-        self._action = ""
+        self._track_title = ""
+        self._track_artist = ""
+        self._playback_status = "unavailable"
         self._pairing = False
         self._visible = False
         self._confirmation = ""
         self._helper = QProcess(self)
+        self._helper_had_message = False
         self._helper.readyReadStandardOutput.connect(self._helper_output)
         self._helper.finished.connect(self._helper_finished)
+        self._helper.errorOccurred.connect(self._helper_error)
 
     @pyqtProperty("QVariantList", notify=changed)
     def devices(self):
@@ -35,17 +35,25 @@ class PhoneModel(QObject):
     def status(self):
         return self._status
 
+    @pyqtProperty(str, notify=changed)
+    def trackTitle(self):
+        return self._track_title
+
+    @pyqtProperty(str, notify=changed)
+    def trackArtist(self):
+        return self._track_artist
+
+    @pyqtProperty(str, notify=changed)
+    def playbackStatus(self):
+        return self._playback_status
+
     @pyqtProperty(bool, notify=changed)
     def busy(self):
-        return bool(self._action) or self._helper.state() != QProcess.ProcessState.NotRunning
+        return self._helper.state() != QProcess.ProcessState.NotRunning
 
-    def _run(self, action, arguments, status):
-        if self.busy:
-            return
-        self._action = action
-        self._status = status
-        self.changed.emit()
-        self._process.start("bluetoothctl", ["--timeout", "12", *arguments])
+    @pyqtProperty(bool, constant=True)
+    def simulated(self):
+        return False
 
     @pyqtSlot()
     def refresh(self):
@@ -53,12 +61,12 @@ class PhoneModel(QObject):
             return
         self._pairing = False
         self._devices = []
-        self._run("list", ["devices", "Paired"], "Checking paired devices…")
+        self._start_helper(["list"], "Checking paired devices…")
 
     @pyqtSlot(str)
     def connectDevice(self, address):
         if any(device["address"] == address for device in self._devices):
-            self._run("connect", ["connect", address], "Connecting…")
+            self._start_helper(["connect", address], "Connecting…")
 
     @pyqtProperty(bool, notify=changed)
     def pairing(self):
@@ -71,6 +79,7 @@ class PhoneModel(QObject):
     def _start_helper(self, arguments, status):
         if self.busy:
             return
+        self._helper_had_message = False
         self._status = status
         self._helper.start(sys.executable, [str(Path(__file__).with_name("bluetooth_agent.py")), *arguments])
         self.changed.emit()
@@ -112,16 +121,31 @@ class PhoneModel(QObject):
         if action in {"Play", "Pause", "Next", "Previous"}:
             self._start_helper([action], "Sending playback command…")
 
+    @pyqtSlot()
+    def refreshMedia(self):
+        if not self.busy:
+            self._start_helper(["media-info"], self._status)
+
     def _helper_output(self):
         while self._helper.canReadLine():
             try:
                 message = json.loads(bytes(self._helper.readLine()))
             except ValueError:
                 continue
+            self._helper_had_message = True
             kind, value = message["kind"], message["value"]
             if kind == "devices":
                 self._devices = value
                 self._status = "Select your phone to pair" if value else "No discoverable devices found"
+            elif kind == "paired_devices":
+                self._devices = value
+                self._status = f"{len(value)} paired devices" if value else "No paired devices found"
+            elif kind == "media_info":
+                self._track_title = value.get("title", "")
+                self._track_artist = value.get("artist", "")
+                self._playback_status = value.get("status", "unavailable")
+                self._status = ("Bluetooth media connected" if self._playback_status != "unavailable"
+                                else "Connect a phone and start Spotify")
             elif kind == "visible":
                 self._visible = True
                 self._status = f'Open Bluetooth on your phone and select “{value}” (90 seconds).'
@@ -141,34 +165,14 @@ class PhoneModel(QObject):
         self._helper_output()
         self._confirmation = ""
         self._visible = False
-        if code and self._helper.readAllStandardError():
+        if code and not self._helper_had_message:
             self._status = "Bluetooth helper unavailable. Check BlueZ, python3-dbus and python3-gi."
         self.changed.emit()
 
-    def _error(self, error):
+    def _helper_error(self, error):
         if error == QProcess.ProcessError.FailedToStart:
-            self._action = ""
-            self._status = "Bluetooth requires BlueZ (bluetoothctl)"
+            self._status = "Bluetooth helper unavailable. Check Python and BlueZ."
             self.changed.emit()
-
-    def _finished(self, code, exit_status):
-        output = bytes(self._process.readAllStandardOutput()).decode(errors="replace")
-        errors = bytes(self._process.readAllStandardError()).decode(errors="replace")
-        success = code == 0 and exit_status == QProcess.ExitStatus.NormalExit
-        if self._action == "list":
-            entries = re.findall(r"^Device ((?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}) (.+)$",
-                                 output, re.MULTILINE)
-            self._devices = ([{"address": address, "name": name.strip()}
-                              for address, name in entries] if success else [])
-            self._status = (f"{len(self._devices)} paired devices" if self._devices
-                            else "No paired devices found")
-        else:
-            self._status = "Bluetooth connected" if success and "Connection successful" in output else "Connection could not be confirmed"
-        if not success:
-            lines = (errors or output).strip().splitlines()
-            self._status = lines[-1] if lines else "Bluetooth command failed"
-        self._action = ""
-        self.changed.emit()
 
 
 def load_route():

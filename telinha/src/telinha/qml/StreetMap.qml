@@ -21,6 +21,7 @@ Rectangle {
     Component.onCompleted: {
         const start = mapTiles.startPosition
         centerOn(start[0], start[1], start[2])
+        updateViewport()
     }
 
     function lonX(lon) {
@@ -43,6 +44,22 @@ Rectangle {
         hint = ""
     }
 
+    function updateViewport() {
+        const halfX = width / (2 * worldSize)
+        const halfY = height / (2 * worldSize)
+        const west = ((centerX - halfX + 1) % 1) * 360 - 180
+        const east = ((centerX + halfX + 1) % 1) * 360 - 180
+        const north = latitudeAt(Math.max(0, centerY - halfY))
+        const south = latitudeAt(Math.min(1, centerY + halfY))
+        mapTiles.updateViewport(zoom, north, south, east, west)
+    }
+
+    onCenterXChanged: updateViewport()
+    onCenterYChanged: updateViewport()
+    onZoomChanged: updateViewport()
+    onWidthChanged: updateViewport()
+    onHeightChanged: updateViewport()
+
     function reload() {
         hint = ""
         ++reloadCount
@@ -61,6 +78,12 @@ Rectangle {
                 retryAfterNetwork.restart()
         }
         function onConnected() { retryAfterNetwork.restart() }
+    }
+    Connections {
+        target: mapTiles
+        function onSourceReady() { map.reload() }
+        function onSourceChanged() { map.updateViewport(); map.reload() }
+        function onSourceError(message) { map.hint = message }
     }
 
     readonly property string tileBounds: {
@@ -154,13 +177,18 @@ Rectangle {
     }
 
     function followPosition() {
-        if (routing.following && mapTiles.position.length === 2)
-            centerOn(mapTiles.position[0], mapTiles.position[1], Math.max(zoom, 15))
+        const position = routing.demoPosition.length === 2 ? routing.demoPosition : mapTiles.position
+        if (routing.following && position.length === 2)
+            centerOn(position[0], position[1], Math.max(zoom, 15))
     }
 
     Connections {
         target: mapTiles
         function onPositionChanged() { Qt.callLater(map.followPosition) }
+    }
+    Connections {
+        target: routing
+        function onProgressChanged() { Qt.callLater(map.followPosition) }
     }
 
     Canvas {
@@ -240,20 +268,22 @@ Rectangle {
     }
 
     Rectangle {
-        visible: mapTiles.position.length === 2
+        readonly property var activePosition: routing.demoPosition.length === 2
+                                              ? routing.demoPosition : mapTiles.position
+        visible: activePosition.length === 2
         width: 18
         height: width
         radius: width / 2
-        color: "#59ded0"
+        color: routing.demoPosition.length === 2 ? "#ffc46b" : "#59ded0"
         border.color: "white"
         border.width: 3
         x: {
             if (!visible)
                 return 0
-            const distance = map.lonX(mapTiles.position[0]) - map.centerX
+            const distance = map.lonX(activePosition[0]) - map.centerX
             return map.width / 2 + (distance - Math.round(distance)) * map.worldSize - width / 2
         }
-        y: visible ? map.offsetY + map.latY(mapTiles.position[1]) * map.worldSize - height / 2 : 0
+        y: visible ? map.offsetY + map.latY(activePosition[1]) * map.worldSize - height / 2 : 0
     }
 
     DragHandler {
@@ -289,7 +319,22 @@ Rectangle {
             id: credit
             anchors.centerIn: parent
             color: "#183451"
-            text: routing.points.length ? mapTiles.attribution + " · Rotas Valhalla / © OpenStreetMap contributors" : mapTiles.attribution
+            text: mapTiles.attribution
+            textFormat: Text.PlainText
+        }
+    }
+    Rectangle {
+        visible: routing.points.length > 0
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        width: routeCredit.implicitWidth + 16
+        height: routeCredit.implicitHeight + 10
+        color: "#e8f7faff"
+        Text {
+            id: routeCredit
+            anchors.centerIn: parent
+            color: "#183451"
+            text: "Route: Valhalla / © OpenStreetMap contributors"
             textFormat: Text.PlainText
         }
     }

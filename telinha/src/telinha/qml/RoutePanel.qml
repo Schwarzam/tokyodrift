@@ -2,14 +2,15 @@ import QtQuick
 
 Rectangle {
     id: panel
+    AppColors { id: theme }
     property string picking: ""
     property string destinationLabel: ""
-    color: "#eef4fb"
-    border.color: "#ccdaea"
+    color: theme.surface
+    border.color: theme.outline
     radius: 8
 
     component Line: Text {
-        color: "#172c45"
+        color: theme.ink
         font.pixelSize: 16
         wrapMode: Text.Wrap
         textFormat: Text.PlainText
@@ -22,8 +23,8 @@ Rectangle {
         height: 36
         radius: 6
         opacity: enabled ? 1 : 0.5
-        color: tap.pressed ? "#bad9ff" : "#ffffff"
-        border.color: "#cbd9e9"
+        color: tap.pressed ? theme.selected : theme.raised
+        border.color: theme.outline
         Accessible.role: Accessible.Button
         Accessible.name: caption
         Accessible.onPressAction: if (enabled) clicked()
@@ -109,8 +110,9 @@ Rectangle {
             Button { width: 44; caption: "›"; onClicked: routing.browse(1) }
             Button {
                 width: 112
-                caption: routing.following ? "Prévia" : "Acompanhar"
-                enabled: routing.following || mapTiles.position.length === 2
+                caption: routing.following ? "Prévia"
+                         : mapTiles.position.length === 2 ? "Acompanhar" : "Demo guia"
+                enabled: routing.following || mapTiles.position.length === 2 || routing.demoAvailable
                 onClicked: routing.follow()
             }
         }

@@ -1,14 +1,19 @@
 import os
-
 import json
+import sys
+from pathlib import Path
 
-from PyQt6.QtCore import QPointF, Qt, QTimer
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from PyQt6.QtCore import QPointF, Qt, QTimer, QObject, pyqtSignal
 from PyQt6.QtGui import QGuiApplication
+from PyQt6.QtNetwork import QNetworkReply
 from PyQt6.QtQuick import QQuickView
 from PyQt6.QtTest import QTest
 
-from main import create_view
-from telemetry import SimulatedSpeeduino, TelemetryModel
+from telinha.main import create_view
+from telinha.telemetry import TelemetryModel
+from telinha.telemetry_sources import SimulatedSpeeduino
 
 
 def visual_items(item):
@@ -40,10 +45,38 @@ def encoded_route(points):
     return "".join(result)
 
 
+class FakeRouteReply(QObject):
+    finished = pyqtSignal()
+
+    def __init__(self, trip):
+        super().__init__()
+        self.trip = trip
+
+    def error(self):
+        return QNetworkReply.NetworkError.NoError
+
+    def readAll(self):
+        return json.dumps({"trip": self.trip}).encode()
+
+    def abort(self):
+        pass
+
+
+class FakeRouteNetwork:
+    def __init__(self, trip):
+        self.trip = trip
+        self.reply = None
+
+    def get(self, _request):
+        self.reply = FakeRouteReply(self.trip)
+        return self.reply
+
+
 def main():
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     os.environ.setdefault("QT_QUICK_BACKEND", "software")
     os.environ["TELINHA_GPSD"] = "1"
+    os.environ["TELINHA_THEME"] = "dark"
     app = QGuiApplication([])
     model = TelemetryModel(SimulatedSpeeduino())
     view = create_view(model)
@@ -59,7 +92,9 @@ def main():
 
     def fake_search(text, lon, lat):
         searches.append(text)
-        routing._search_results = [{"label": "Praça da Sé", "lon": -46.634, "lat": -23.551}]
+        routing._search_results = ([{"label": "Rio de Janeiro", "lon": -43.209, "lat": -22.903}]
+                                   if text == "rio" else
+                                   [{"label": "Praça da Sé", "lon": -46.634, "lat": -23.551}])
         routing.searchChanged.emit()
 
     routing._search_request = fake_search
@@ -83,7 +118,7 @@ def main():
         assert (root.width(), root.height()) == (width, height)
         frame = view.grabWindow()
         assert not frame.isNull()
-        assert frame.pixelColor(0, 0).name() == "#10151c"
+        assert frame.pixelColor(0, 0).name() == "#080d14"
         assert len({frame.pixelColor(x, height // 2).name()
                     for x in range(0, width, 8)}) > 2
 
@@ -110,6 +145,7 @@ def main():
         for page in (1, 2, 3, 4, 0):
             tab = next(item for item in visual_items(root)
                        if item.objectName() == f"tab{page}")
+            assert tab.property("caption") == ""
             target = tab.mapToScene(QPointF(tab.width() / 2, tab.height() / 2)).toPoint()
             QTest.mouseClick(view, Qt.MouseButton.LeftButton, pos=target)
             QTest.qWait(50)
@@ -152,11 +188,56 @@ def main():
                 click_item(view, root, "openAddressSearch")
                 for key in "sao":
                     click_item(view, root, "addressKey" + key)
-                click_item(view, root, "searchAddress")
+                click_item(view, root, "addressKeyBackspace")
+                address = next(item for item in visual_items(root)
+                               if item.objectName() == "addressInput")
+                assert address.property("text") == "sa"
+                click_item(view, root, "addressKeyo")
+                QTest.qWait(750)
                 assert searches[-1] == "sao"
                 click_item(view, root, "addressResult0")
                 assert routing.destination == [-46.634, -23.551]
                 assert street.property("zoom") == 15
+                assert any(item.objectName() == "originInput" for item in visual_items(root))
+                for key in "rio":
+                    click_item(view, root, "addressKey" + key)
+                QTest.qWait(750)
+                assert searches[-1] == "rio"
+                click_item(view, root, "addressResult0")
+                assert routing.origin == [-43.209, -22.903]
+                click_item(view, root, "swapRoute")
+                assert routing.origin == [-46.634, -23.551]
+                assert routing.destination == [-43.209, -22.903]
+                click_item(view, root, "swapRoute")
+                assert routing.destination == [-46.634, -23.551]
+                points = [[-46.6559, -23.5614], [-46.6500, -23.5614],
+                          [-46.6500, -23.5580]]
+                trip = {
+                    "summary": {"length": 1, "time": 120},
+                    "legs": [{"shape": encoded_route(points), "maneuvers": [
+                        {"instruction": "Siga em frente", "begin_shape_index": 0, "end_shape_index": 1},
+                        {"instruction": "Vire à esquerda", "begin_shape_index": 1, "end_shape_index": 2},
+                        {"instruction": "Destino", "begin_shape_index": 2, "end_shape_index": 2},
+                    ]}],
+                }
+                fake_routes = FakeRouteNetwork(trip)
+                routing._network = fake_routes
+                preview = next(item for item in visual_items(root)
+                               if item.objectName() == "previewRoute")
+                assert preview.isEnabled()
+                click_item(view, root, "previewRoute")
+                assert routing.busy
+                fake_routes.reply.finished.emit()
+                assert routing.points and not routing.following
+                tiles._gps_report({"class": "TPV", "mode": 3,
+                                   "lat": -23.5614, "lon": -46.6549})
+                click_item(view, root, "openAddressSearch")
+                navigate = next(item for item in visual_items(root)
+                                if item.objectName() == "navigateRoute")
+                assert navigate.isEnabled()
+                click_item(view, root, "navigateRoute")
+                assert routing.following
+                routing.clear()
                 click_item(view, root, "pickOrigin")
                 click_item(view, root, "streetMap", 0.35, 0.4)
                 click_item(view, root, "pickDestination")
@@ -164,19 +245,16 @@ def main():
                 assert routing.canRoute
                 assert routing.origin != routing.destination
 
-                points = [[-46.6559, -23.5614], [-46.6500, -23.5614],
-                          [-46.6500, -23.5580]]
-                routing._apply_trip({
-                    "summary": {"length": 1, "time": 120},
-                    "legs": [{"shape": encoded_route(points), "maneuvers": [
-                        {"instruction": "Siga em frente", "begin_shape_index": 0, "end_shape_index": 1},
-                        {"instruction": "Vire à esquerda", "begin_shape_index": 1, "end_shape_index": 2},
-                        {"instruction": "Destino", "begin_shape_index": 2, "end_shape_index": 2},
-                    ]}],
-                })
+                routing._apply_trip(trip)
                 routing.routeReady.emit()
                 routing.changed.emit()
                 QTest.qWait(150)
+                guide = next(item for item in visual_items(root)
+                             if item.objectName() == "guidanceCard")
+                assert guide.isVisible()
+                instruction = next(item for item in visual_items(root)
+                                   if item.objectName() == "nextManeuver")
+                assert instruction.property("text") == "Siga em frente"
                 frame = view.grabWindow()
                 assert any(frame.pixelColor(x, y).name() == "#56bdff"
                            for y in range(height // 3, height, 2)

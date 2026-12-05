@@ -2,11 +2,12 @@ import QtQuick
 
 Item {
     id: page
+    AppColors { id: theme }
     property int selected: -1
     readonly property var network: selected >= 0 ? wifi.networks[selected] : null
     readonly property bool passphraseRequired: network !== null && network.mode !== "open"
     component Caption: Text {
-        color: "#eef5fc"
+        color: theme.ink
         font.pixelSize: 20
         textFormat: Text.PlainText
     }
@@ -18,8 +19,8 @@ Item {
         height: 38
         radius: 6
         opacity: enabled ? 1 : 0.5
-        color: tap.pressed ? "#234c50" : "#1b2835"
-        border.color: "#35495b"
+        color: tap.pressed ? theme.selected : theme.raised
+        border.color: theme.outline
         Accessible.role: Accessible.Button
         Accessible.name: caption
         Accessible.onPressAction: if (enabled) clicked()
@@ -69,7 +70,7 @@ Item {
         y: 47
         width: parent.width
         elide: Text.ElideRight
-        color: "#a5b7c8"
+        color: theme.muted
         text: page.network && !wifi.busy ? "Join " + page.network.ssid : wifi.status
     }
 
@@ -114,8 +115,8 @@ Item {
                 width: 610
                 height: 42
                 radius: 6
-                color: "#1b2835"
-                border.color: "#35495b"
+                color: theme.raised
+                border.color: theme.outline
                 visible: page.passphraseRequired
                 TextInput {
                     id: password
@@ -124,7 +125,7 @@ Item {
                     anchors.margins: 8
                     clip: true
                     verticalAlignment: TextInput.AlignVCenter
-                    color: "#eef5fc"
+                    color: theme.ink
                     font.pixelSize: 22
                     echoMode: TextInput.Password
                     maximumLength: 64

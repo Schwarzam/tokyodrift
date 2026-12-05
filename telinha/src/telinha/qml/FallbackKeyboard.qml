@@ -2,7 +2,8 @@ import QtQuick
 
 Column {
     id: keyboard
-    required property Item inputItem
+    AppColors { id: theme }
+    property Item inputItem
     property string keyPrefix: ""
     property bool shifted: false
     property bool symbols: false
@@ -13,16 +14,16 @@ Column {
         property string caption
         signal clicked
         width: 62
-        height: 32
+        height: 42
         radius: 6
-        color: tap.pressed ? "#d0e1f6" : "#f7f9fc"
-        border.color: "#d7e0e9"
+        color: tap.pressed ? theme.selected : theme.raised
+        border.color: theme.outline
 
         Text {
             anchors.centerIn: parent
-            color: "#13253b"
+            color: theme.ink
             text: key.caption
-            font.pixelSize: 17
+            font.pixelSize: 19
         }
         Accessible.role: Accessible.Button
         Accessible.name: caption
@@ -31,8 +32,28 @@ Column {
     }
 
     function insert(text) {
-        inputItem.remove(inputItem.selectionStart, inputItem.selectionEnd)
-        inputItem.insert(inputItem.cursorPosition, text)
+        if (!inputItem)
+            return
+        const start = inputItem.selectionStart
+        const end = inputItem.selectionEnd
+        const position = start < end ? start : inputItem.cursorPosition
+        if (start < end)
+            inputItem.remove(start, end)
+        inputItem.insert(position, text)
+        inputItem.cursorPosition = position + text.length
+        inputItem.forceActiveFocus()
+    }
+
+    function backspace() {
+        if (!inputItem)
+            return
+        const start = inputItem.selectionStart
+        const end = inputItem.selectionEnd
+        if (start < end)
+            inputItem.remove(start, end)
+        else if (inputItem.cursorPosition > 0)
+            inputItem.remove(inputItem.cursorPosition - 1, inputItem.cursorPosition)
+        inputItem.forceActiveFocus()
     }
 
     function reset() {
@@ -41,8 +62,8 @@ Column {
     }
 
     Repeater {
-        model: keyboard.symbols ? ["!@#$%^&*()", "-_=+[]{}|", ";:'\",.<>/?", "`~\\"]
-                                : ["1234567890", "qwertyuiop", "asdfghjkl", "zxcvbnm"]
+        model: keyboard.symbols ? ["1234567890", "!@#$%^&*()", "-_=+[]{}|", ";:'\",.<>/?", "`~\\"]
+                                : ["1234567890", "qwertyuiop", "asdfghjkl", "zxcvbnm", "áéíóúçãõ"]
         delegate: Row {
             required property string modelData
             id: keyRow
@@ -62,16 +83,21 @@ Column {
     Row {
         spacing: 5
         Key {
-            width: 100
+            width: 90
             caption: keyboard.shifted ? "SHIFT" : "Shift"
             onClicked: keyboard.shifted = !keyboard.shifted
         }
         Key {
-            width: 100
+            width: 110
             caption: keyboard.symbols ? "ABC" : "123 / #"
             onClicked: keyboard.symbols = !keyboard.symbols
         }
-        Key { width: 200; caption: "Espaço"; onClicked: keyboard.insert(" ") }
-        Key { width: 120; caption: "Apagar"; onClicked: keyboard.inputItem.backspace() }
+        Key { width: 280; caption: "Espaço"; onClicked: keyboard.insert(" ") }
+        Key {
+            objectName: keyboard.keyPrefix + "Backspace"
+            width: 140
+            caption: "⌫  Apagar"
+            onClicked: keyboard.backspace()
+        }
     }
 }

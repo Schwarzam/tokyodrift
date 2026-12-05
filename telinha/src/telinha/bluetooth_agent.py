@@ -136,6 +136,29 @@ def main():
         discoverable(bus, objects)
         return
 
+    managed = objects.GetManagedObjects()
+
+    if action == "list":
+        devices = []
+        for found in managed.values():
+            device = found.get(BLUEZ + ".Device1")
+            if device and device.get("Paired"):
+                devices.append({"address": str(device["Address"]),
+                                "name": str(device.get("Alias") or device.get("Name") or device["Address"]),
+                                "connected": bool(device.get("Connected"))})
+        report("paired_devices", sorted(devices, key=lambda item: item["name"].lower()))
+        return
+
+    if action == "connect":
+        address = sys.argv[2].upper()
+        device_path = next(path for path, found in managed.items()
+                           if str(found.get(BLUEZ + ".Device1", {}).get("Address", "")).upper() == address
+                           and found[BLUEZ + ".Device1"].get("Paired"))
+        device = dbus.Interface(bus.get_object(BLUEZ, device_path), BLUEZ + ".Device1")
+        device.Connect()
+        report("success", "Bluetooth connected")
+        return
+
     if action == "scan":
         adapter_path = next(path for path, found in objects.GetManagedObjects().items()
                             if BLUEZ + ".Adapter1" in found)
@@ -155,14 +178,24 @@ def main():
             adapter.StopDiscovery()
         return
 
-    if action in {"Play", "Pause", "Next", "Previous"}:
-        players = [path for path, found in objects.GetManagedObjects().items()
-                   if BLUEZ + ".MediaPlayer1" in found]
+    if action in {"Play", "Pause", "Next", "Previous", "media-info"}:
+        players = [(path, found[BLUEZ + ".MediaPlayer1"])
+                   for path, found in managed.items() if BLUEZ + ".MediaPlayer1" in found]
         if len(players) != 1:
+            if action == "media-info":
+                report("media_info", {"title": "", "artist": "", "status": "unavailable"})
+                return
             raise RuntimeError("Connect one phone with Bluetooth media controls first.")
-        player = dbus.Interface(bus.get_object(BLUEZ, players[0]), BLUEZ + ".MediaPlayer1")
-        getattr(player, action)()
-        report("success", f"{action} sent to phone")
+        path, properties = players[0]
+        if action != "media-info":
+            player = dbus.Interface(bus.get_object(BLUEZ, path), BLUEZ + ".MediaPlayer1")
+            getattr(player, action)()
+            properties = dbus.Interface(bus.get_object(BLUEZ, path),
+                                        "org.freedesktop.DBus.Properties").GetAll(BLUEZ + ".MediaPlayer1")
+        track = properties.get("Track", {})
+        report("media_info", {"title": str(track.get("Title", "")),
+                              "artist": str(track.get("Artist", "")),
+                              "status": str(properties.get("Status", "unavailable"))})
         return
 
     address = sys.argv[2]

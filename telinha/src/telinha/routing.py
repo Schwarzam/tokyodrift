@@ -3,9 +3,8 @@ import json
 import math
 import os
 from bisect import bisect_left, bisect_right
-from time import monotonic
 
-from PyQt6.QtCore import QObject, QUrl, QUrlQuery, pyqtProperty, pyqtSignal, pyqtSlot
+from PyQt6.QtCore import QObject, QTimer, QUrl, QUrlQuery, pyqtProperty, pyqtSignal, pyqtSlot
 from PyQt6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 
 
@@ -47,14 +46,13 @@ class RouteModel(QObject):
     progressChanged = pyqtSignal()
     searchChanged = pyqtSignal()
 
-    def __init__(self, tiles, parent=None):
+    def __init__(self, tiles, parent=None, simulate_navigation=False):
         super().__init__(parent)
         self._tiles = tiles
         self._tiles.positionChanged.connect(self._update_progress)
         self.changed.connect(self.progressChanged)
         self._network = QNetworkAccessManager(self)
         self._reply = None
-        self._last_request = -math.inf
         self._origin = []
         self._destination = []
         self._points = []
@@ -63,13 +61,16 @@ class RouteModel(QObject):
         self._progress = None
         self._off_route = False
         self._following = False
+        self._simulate_navigation = simulate_navigation
+        self._demo_position = []
+        self._demo_timer = QTimer(self, interval=1000)
+        self._demo_timer.timeout.connect(self._advance_demo)
         self._step = 0
         self._status = ""
         self._summary = ""
         self._search_reply = None
         self._search_results = []
         self._search_status = ""
-        self._last_search = -math.inf
 
     @pyqtProperty("QVariantList", notify=changed)
     def origin(self):
@@ -95,6 +96,14 @@ class RouteModel(QObject):
     def following(self):
         return self._following
 
+    @pyqtProperty(bool, constant=True)
+    def demoAvailable(self):
+        return self._simulate_navigation
+
+    @pyqtProperty("QVariantList", notify=progressChanged)
+    def demoPosition(self):
+        return self._demo_position
+
     @pyqtProperty(bool, notify=changed)
     def busy(self):
         return self._reply is not None
@@ -109,7 +118,7 @@ class RouteModel(QObject):
             return ""
         instruction, start, _ = self._steps[self._step]
         if self._following:
-            if not self._tiles.position:
+            if not (self._tiles.position or self._demo_position):
                 return "Aguardando sinal do GPS"
             if self._off_route:
                 return "Fora da rota · toque em Calcular para atualizar"
@@ -139,15 +148,29 @@ class RouteModel(QObject):
     @pyqtSlot(str, float, float)
     def search(self, text, lon, lat):
         text = text.strip()
-        if self.searching or len(text) < 3 or monotonic() - self._last_search < 1:
+        if len(text) < 3:
+            self.clearSearch()
             return
-
         self._search_request(text, lon, lat)
 
+    @pyqtSlot()
+    def clearSearch(self):
+        if self._search_reply is not None:
+            reply, self._search_reply = self._search_reply, None
+            reply.abort()
+            reply.deleteLater()
+        self._search_results = []
+        self._search_status = ""
+        self.searchChanged.emit()
+
     def _search_request(self, text, lon, lat):
+        if self._search_reply is not None:
+            reply, self._search_reply = self._search_reply, None
+            reply.abort()
+            reply.deleteLater()
         url = QUrl(os.environ.get("TELINHA_SEARCH_URL", "https://photon.komoot.io/api/"))
         query = QUrlQuery(url)
-        query.addQueryItem("q", text.replace("+", "%2B"))
+        query.addQueryItem("q", text)
         query.addQueryItem("limit", "5")
         if -180 <= lon <= 180 and -85 <= lat <= 85:
             query.addQueryItem("lon", str(lon))
@@ -156,7 +179,6 @@ class RouteModel(QObject):
         request = QNetworkRequest(url)
         request.setRawHeader(b"User-Agent", b"Telinha/1.0 (Raspberry Pi center display)")
         request.setTransferTimeout(10000)
-        self._last_search = monotonic()
         self._search_results = []
         self._search_status = "Buscando endereço…"
         reply = self._network.get(request)
@@ -165,6 +187,9 @@ class RouteModel(QObject):
         self.searchChanged.emit()
 
     def _search_finished(self, reply):
+        if reply is not self._search_reply:
+            reply.deleteLater()
+            return
         self._search_reply = None
         self._search_status = "Busca indisponível. Confira a internet e tente novamente."
         if reply.error() == QNetworkReply.NetworkError.NoError:
@@ -200,6 +225,8 @@ class RouteModel(QObject):
         self._progress = None
         self._off_route = False
         self._following = False
+        self._demo_timer.stop()
+        self._demo_position = []
         self._summary = ""
         self._status = ""
 
@@ -222,6 +249,14 @@ class RouteModel(QObject):
         self.changed.emit()
 
     @pyqtSlot()
+    def swapPoints(self):
+        if len(self._origin) != 2 or len(self._destination) != 2:
+            return
+        self._clear_route()
+        self._origin, self._destination = self._destination, self._origin
+        self.changed.emit()
+
+    @pyqtSlot()
     def useGpsOrigin(self):
         self._clear_route()
         self._origin = []
@@ -239,11 +274,8 @@ class RouteModel(QObject):
     def calculate(self):
         if self.busy or not self.canRoute:
             return
-        if monotonic() - self._last_request < 1:
-            return
 
         self._clear_route()
-        self._last_request = monotonic()
         origin = self._origin or self._tiles.position
         payload = {
             "locations": [{"lon": lon, "lat": lat} for lon, lat in (origin, self._destination)],
@@ -300,6 +332,8 @@ class RouteModel(QObject):
     def browse(self, offset):
         if self._steps:
             self._following = False
+            self._demo_timer.stop()
+            self._demo_position = []
             self._step = min(len(self._steps) - 1, max(0, self._step + offset))
             self.progressChanged.emit()
 
@@ -308,11 +342,41 @@ class RouteModel(QObject):
         if self._points:
             self._following = not self._following
             self._progress = None
-            self._update_progress()
+            if self._following and not self._tiles.position and self._simulate_navigation:
+                self._progress = 0.0
+                self._off_route = False
+                self._step = 0
+                self._demo_position = self._points[0]
+                self._demo_timer.start()
+                self.changed.emit()
+            else:
+                self._demo_timer.stop()
+                self._demo_position = []
+                self._update_progress()
+
+    def _advance_demo(self):
+        if not self._following or not self._points:
+            self._demo_timer.stop()
+            return
+        self._progress = min(self._distances[-1], (self._progress or 0) + 25)
+        end = bisect_right(self._distances, self._progress)
+        index = min(len(self._points) - 2, max(0, end - 1))
+        span = self._distances[index + 1] - self._distances[index]
+        fraction = min(1, max(0, (self._progress - self._distances[index]) / span)) if span else 0
+        start, finish = self._points[index:index + 2]
+        self._demo_position = [start[0] + (finish[0] - start[0]) * fraction,
+                               start[1] + (finish[1] - start[1]) * fraction]
+        self._step = next((i for i, (_, start_index, _) in enumerate(self._steps)
+                           if self._distances[start_index] > self._progress + 15), len(self._steps) - 1)
+        if self._progress >= self._distances[-1]:
+            self._demo_timer.stop()
+        self.changed.emit()
 
     def _update_progress(self):
         position = self._tiles.position
         if self._following and position and self._points:
+            self._demo_timer.stop()
+            self._demo_position = []
             self._match_position(position)
         self.progressChanged.emit()
 
