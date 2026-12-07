@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager, suppress
 from time import monotonic
 from typing import Literal
 from urllib.error import HTTPError
+from urllib.parse import urlencode
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, WebSocket
 from fastapi.responses import JSONResponse, Response
@@ -23,6 +24,7 @@ sys.path.insert(0, str(HELPERS))
 from telemetry_sources import SharedDashTelemetry, SimulatedSpeeduino
 
 demo = os.environ.get("TELINHA_COG_DEMO") == "1"
+google_embed_key = os.environ.get("TELINHA_GOOGLE_EMBED_KEY", "").strip()
 dash_file = os.environ.get("TELINHA_DASH_JSON")
 source = SharedDashTelemetry(dash_file) if dash_file else SimulatedSpeeduino()
 dash = TelemetryStream(source, simulation=dash_file is None)
@@ -65,7 +67,8 @@ async def local_dashboard(request: Request, call_next):
     result.headers["Content-Security-Policy"] = (
         "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; "
         f"connect-src 'self' {socket_scheme}://127.0.0.1:{port} {socket_scheme}://localhost:{port}; "
-        "frame-ancestors 'none'; object-src 'none'; base-uri 'none'"
+        + ("frame-src https://www.google.com; " if google_embed_key else "")
+        + "frame-ancestors 'none'; object-src 'none'; base-uri 'none'"
     )
     if not request.url.path.startswith("/tiles/"):
         result.headers["Cache-Control"] = "no-store"
@@ -116,10 +119,42 @@ class RouteRequest(BaseModel):
     destination: tuple[float, float]
 
 
+class GoogleEmbedRequest(BaseModel):
+    mode: Literal["view", "place", "directions"]
+    query: str = Field(default="", max_length=160)
+    origin: tuple[float, float] | None = None
+    destination: tuple[float, float] | None = None
+
+
+def map_point(point):
+    if point is None or not (-85 <= point[0] <= 85 and -180 <= point[1] <= 180):
+        raise HTTPException(422, "Choose a valid map point.")
+    return f"{point[0]:.6f},{point[1]:.6f}"
+
+
+@app.post("/api/map/google", dependencies=write)
+def google_embed(form: GoogleEmbedRequest):
+    if not google_embed_key:
+        raise HTTPException(404, "Google Maps Embed is not configured.")
+    params = {"key": google_embed_key}
+    if form.mode == "place":
+        query = form.query.strip()
+        if not query:
+            raise HTTPException(422, "Enter a place or address.")
+        params["q"] = query
+    elif form.mode == "directions":
+        params.update(mode="driving", origin=map_point(form.origin),
+                      destination=map_point(form.destination))
+    else:
+        lat, lon, zoom = maps.start_position()
+        params.update(center=map_point((lat, lon)), zoom=zoom, maptype="roadmap")
+    return {"url": f"https://www.google.com/maps/embed/v1/{form.mode}?{urlencode(params)}"}
+
+
 @app.get("/api/health")
 def health():
     return {"status": "ok", "demo": demo, "offlineMap": bool(maps.PACK),
-            "mapStart": maps.start_position()}
+            "mapStart": maps.start_position(), "googleEmbed": bool(google_embed_key)}
 
 
 @app.get("/api/telemetry")
@@ -202,7 +237,8 @@ async def bluetooth_state():
     if demo:
         return {**bluetooth.state(), "powered": True, "audioSink": True,
                 "connection": {"name": "Demo phone", "title": "Spotify", "artist": "",
-                               "playback": "paused", "streaming": False, "mediaControls": True}}
+                               "playback": "paused", "streaming": False, "mediaControls": True,
+                               "positionMs": 62000, "durationMs": 208000}}
     return await bluetooth.live_state()
 
 

@@ -71,9 +71,22 @@ async function run() {
   click('#demo-route');
   await waitFor(() => find('#basemap svg path'));
   if (!find('#instruction').textContent) throw new Error('Route instruction missing');
+  await waitFor(() => !find('#map-provider').hidden);
+  click('#map-provider');
+  await waitFor(() => find('#google-layout iframe')?.src.includes('/maps/embed/v1/view'));
+  if (!find('#street-map-layout').hidden) throw new Error('Street map remained visible in Google mode');
+  click('#google-route');
+  await waitFor(() => find('#google-layout iframe')?.src.includes('/maps/embed/v1/directions'));
+  click('#map-provider');
+  await waitFor(() => !find('#street-map-layout').hidden);
 
   click('[data-screen="music"]');
   await waitFor(() => find('#music-connection').textContent === 'Demo phone');
+  if (find('#playback-state').textContent !== 'Paused' || find('#track-elapsed').textContent !== '1:02'
+      || find('#track-duration').textContent !== '3:28')
+    throw new Error('Music did not display the paused track and timing');
+  await pause(350);
+  if (find('#track-elapsed').textContent !== '1:02') throw new Error('Paused time advanced');
   click('[data-media="Play"]');
   await waitFor(() => find('#media-status').textContent === 'Demo control');
   click('[data-screen="phone"]');
@@ -129,7 +142,8 @@ def serve():
 def run():
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp:
         api = subprocess.Popen([sys.executable, __file__, "--server"], cwd=ROOT,
-                               env=dict(os.environ, TELINHA_COG_DEMO="1", PYTHONPATH=str(ROOT)))
+                               env=dict(os.environ, TELINHA_COG_DEMO="1", TELINHA_GOOGLE_EMBED_KEY="fixture-key",
+                                        PYTHONPATH=str(ROOT)))
         cog = None
         try:
             for _ in range(50):

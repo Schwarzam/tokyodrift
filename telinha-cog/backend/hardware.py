@@ -105,7 +105,7 @@ class Bluetooth:
     async def live_state(self):
         inventory = await self._read_bluez()
         device = self._connected(inventory)
-        link = ({key: device[key] for key in ("name", "title", "artist", "playback", "streaming")}
+        link = ({key: device[key] for key in ("name", "title", "artist", "playback", "streaming", "positionMs", "durationMs")}
                 if device else None)
         if link:
             link["mediaControls"] = bool(device["player"] or device["controller"])

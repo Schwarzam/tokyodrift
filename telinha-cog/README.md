@@ -5,8 +5,8 @@ A separate center touchscreen prototype for the Raspberry Pi 4B. Cog runs the lo
 - **Preact and HTM** supply the component-based navigation shell and pages in `web/shell.js` and `web/pages.js`. They run from pinned local modules without a build step on the Pi.
 - **Leaflet** supplies touch pan, pinch-to-zoom, tile reuse, and route overlays.
 - **simple-keyboard** supplies the touchscreen keyboard for Wi-Fi passwords and address search. Both frontend libraries are served locally from pinned npm packages.
-- **FastAPI** serves the UI and exposes a loopback-only API. It reuses the original BlueZ agent, NetworkManager helper, and Speeduino telemetry sources without importing Qt. BlueZ handles phone discoverability, passkey confirmation, and AVRCP media commands. Playback stays on the phone. Phone and Music display the same live BlueZ connection. Music distinguishes a connected phone from active audio and shows track metadata when the phone exposes it.
-- The map uses OpenStreetMap tiles, Photon address search, and Valhalla routing. Routes and searches are sent only when requested. The current map has route preview and visual GPS following. Audio instructions, live traffic, automatic rerouting, and Google Maps have not been ported.
+- **FastAPI** serves the UI and exposes a loopback-only API. It reuses the original BlueZ agent, NetworkManager helper, and Speeduino telemetry sources without importing Qt. BlueZ handles phone discoverability, passkey confirmation, and AVRCP media commands. Playback stays on the phone. Phone and Music display the same live BlueZ connection. Music distinguishes a connected phone from active audio and shows the title, playback state, elapsed time, and duration when the phone exposes them over AVRCP.
+- The map uses OpenStreetMap tiles, Photon address search, and Valhalla routing. Routes and searches are sent only when requested. The current map has route preview and visual GPS following. Audio instructions, live traffic, and automatic rerouting are pending. An optional Google Maps Embed view is available separately from the Leaflet map.
 - With no internet, the dashboard, local keyboard, Bluetooth, Wi-Fi controls, GPS, and shared dash feed still work. A raster MBTiles pack adds offline map coverage. Route calculation and address search use online services.
 
 ## Prepare
@@ -57,6 +57,14 @@ The API and kiosk use separate systemd units. Check them with `journalctl -u tel
 ## Wi-Fi and SSH
 
 Open **Wi-Fi** to see the current network and each local IPv4 address with its interface. The page refreshes automatically. **Scan networks** lists other access points. For SSH from another computer, use the address on the network shared by that computer and the Pi.
+
+## Optional Google Maps view
+
+Cog can show the [official Maps Embed API](https://developers.google.com/maps/documentation/embed/embedding-map) in the Maps tab. Enable **Maps Embed API** on a billing-enabled Google Cloud project, and set `TELINHA_GOOGLE_EMBED_KEY` in `/etc/default/telinha-cog`. Use a browser key restricted to the Embed API and the kiosk's origin, normally `http://127.0.0.1:8765/*`. The browser sends this key to Google. The old Map Tiles API credentials do not enable the Embed API on their own.
+
+After restarting the API and kiosk, open **Maps → Google Maps**. Use **Find a place** to search Google or **Show route** to request Google directions between points previously selected on the street map. Use **Street map** to return to the Leaflet view. Google Embed supplies an online map and route preview. The Telinha's GPS-following instructions stay in the street map view.
+
+Google's terms depend on the billing region and agreement. Check the [embedded vehicle restrictions](https://cloud.google.com/maps-platform/terms) before enabling this in the vehicle.
 
 ## Bluetooth audio through the Pi
 

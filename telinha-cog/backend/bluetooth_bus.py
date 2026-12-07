@@ -11,6 +11,12 @@ AUDIO_SINK = "0000110b-0000-1000-8000-00805f9b34fb"
 AUDIO_SOURCE = "0000110a-0000-1000-8000-00805f9b34fb"
 
 
+def media_milliseconds(value):
+    if isinstance(value, int) and not isinstance(value, bool) and 0 <= value < 0xFFFFFFFF:
+        return int(value)
+    return None
+
+
 def inventory():
     bus = dbus.SystemBus(private=True)
     try:
@@ -42,6 +48,8 @@ def inventory():
                 "controller": controller, "streaming": transmitting, "mediaCandidate": media_candidate,
                 "title": str(track.get("Title", "")), "artist": str(track.get("Artist", "")),
                 "playback": str(player.get("Status", "")),
+                "positionMs": media_milliseconds(player.get("Position")),
+                "durationMs": media_milliseconds(track.get("Duration")),
             })
         return {
             "audioSink": any(AUDIO_SINK in [str(uuid).lower() for uuid in data.get(ADAPTER, {}).get("UUIDs", [])]

@@ -32,7 +32,6 @@ function item(label, action, disabled = false) {
 let screen = "dash";
 let polling = false;
 let mapStart = [20, 0, 2];
-api("/health").then(data => { mapStart = data.mapStart; }).catch(() => {});
 
 mountDashboard(next => {
   screen = next;
@@ -225,6 +224,50 @@ async function scanWifi() {
 }
 bind("scan", scanWifi);
 
+let timeline = null;
+
+function songTime(milliseconds) {
+  if (!Number.isFinite(milliseconds)) return "—:—";
+  const seconds = Math.floor(milliseconds / 1000);
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+}
+
+function paintTimeline() {
+  let elapsed = timeline?.position;
+  const duration = timeline?.duration;
+  if (Number.isFinite(elapsed) && timeline.playing)
+    elapsed += performance.now() - timeline.received;
+  if (Number.isFinite(elapsed) && duration > 0) elapsed = Math.min(elapsed, duration);
+
+  text("track-elapsed", songTime(elapsed));
+  text("track-duration", songTime(duration));
+  const bar = byId("track-progress");
+  const hasTiming = duration > 0 && Number.isFinite(elapsed);
+  bar.hidden = !hasTiming;
+  if (hasTiming) {
+    bar.max = duration;
+    if (Math.abs(bar.value - elapsed) >= 50) bar.value = elapsed;
+  }
+}
+
+function updateTimeline(connection) {
+  if (!connection) {
+    timeline = null;
+  } else {
+    const position = connection.positionMs;
+    const duration = connection.durationMs > 0 ? connection.durationMs : null;
+    const playing = connection.playback === "playing";
+    const track = JSON.stringify([connection.name, connection.title, connection.artist, duration]);
+    if (timeline?.track !== track || timeline?.position !== position || timeline?.playing !== playing)
+      timeline = {track, position, duration, playing, received: performance.now()};
+  }
+  const labels = {playing: "Playing", paused: "Paused", stopped: "Stopped",
+                  "forward-seek": "Seeking", "reverse-seek": "Seeking", error: "Playback unavailable"};
+  text("playback-state", !connection ? "No audio source"
+    : labels[connection.playback] ?? (connection.streaming ? "Audio active" : "Waiting for playback"));
+  paintTimeline();
+}
+
 function showConnection(state) {
   const connection = state.connection;
   const label = !state.powered ? "Bluetooth off" : connection ? connection.name : "No phone connected";
@@ -238,6 +281,7 @@ function showConnection(state) {
     detail = "Open Spotify on your phone and select the Pi as its audio output.";
   else if (connection) detail = connection.streaming ? "Playing through Telinha" : "Ready for phone playback";
   text("track-detail", detail);
+  updateTimeline(connection);
   document.querySelectorAll("[data-media]").forEach(button => { button.disabled = !connection; });
 }
 
@@ -254,7 +298,13 @@ async function phoneState() {
     byId("pair").disabled = state.busy && !state.visible;
     if (pairing && !state.busy) refreshDevices();
     pairing = state.busy;
-  } catch (error) { text("phone-status", error.message); }
+  } catch (error) {
+    text("phone-status", error.message);
+    if (screen === "music") {
+      text("music-connection", error.message);
+      updateTimeline(null);
+    }
+  }
 }
 async function refreshDevices() {
   try {
@@ -293,6 +343,56 @@ document.querySelectorAll("[data-media]").forEach(button => button.addEventListe
   } catch (error) { text("media-status", error.message); }
 }));
 
+let googleMode = false;
+let googleRequest = 0;
+
+api("/health").then(data => {
+  mapStart = data.mapStart;
+  byId("map-provider").hidden = !data.googleEmbed;
+}).catch(() => {});
+
+async function googleMap(options) {
+  const request = ++googleRequest;
+  const response = await api("/map/google", options);
+  if (!googleMode || request !== googleRequest) return;
+  const frame = document.createElement("iframe");
+  frame.title = "Google Maps";
+  frame.referrerPolicy = "strict-origin-when-cross-origin";
+  frame.src = response.url;
+  byId("google-layout").replaceChildren(frame);
+}
+
+function setMapProvider(google) {
+  googleMode = google;
+  ++googleRequest;
+  byId("street-map-layout").hidden = google;
+  byId("google-layout").hidden = !google;
+  byId("open-route").hidden = google;
+  byId("locate").hidden = google;
+  byId("google-search").hidden = !google;
+  byId("google-route").hidden = !google || !stops.end || !(stops.start || gps);
+  text("map-provider", google ? "Street map" : "Google Maps");
+  if (google) {
+    googleMap({mode: "view"}).catch(error => text("gps-status", error.message));
+  } else {
+    byId("google-layout").replaceChildren();
+    showMap();
+  }
+}
+
+bind("map-provider", () => setMapProvider(!googleMode));
+bind("google-route", () => {
+  googleMap({mode: "directions", origin: stops.start || gps, destination: stops.end})
+    .catch(error => text("gps-status", error.message));
+});
+bind("google-search", () => {
+  showKeyboard("Find a place on Google Maps", "address", async query => {
+    await googleMap({mode: "place", query});
+    entry.close();
+  });
+  byId("address-kind").hidden = true;
+});
+
 let map, positionMarker, routeLine, route, gps = null;
 let picking = null, following = false, locatePending = false, step = 0, progress = 0;
 const stops = {start: null, end: null};
@@ -300,6 +400,7 @@ const pins = {start: null, end: null};
 let routeRevision = 0;
 
 function showMap() {
+  if (googleMode) return;
   if (!map) {
     const [lat, lon, zoom] = mapStart;
     map = L.map("basemap", {zoomControl: false}).setView([lat, lon], zoom);
@@ -464,6 +565,10 @@ async function gpsState() {
   try {
     const response = await api("/gps");
     gps = response.position;
+    if (googleMode) {
+      byId("google-route").hidden = !stops.end || !(stops.start || gps);
+      return;
+    }
     text("gps-status", response.status);
     if (!gps) {
       if (positionMarker) { map.removeLayer(positionMarker); positionMarker = null; }
@@ -488,5 +593,6 @@ async function poll() {
   } finally { polling = false; }
 }
 setInterval(poll, 1200);
+setInterval(() => { if (screen === "music" && timeline?.playing) paintTimeline(); }, 250);
 setInterval(() => { if (screen === "wifi") refreshNetwork(); }, 4000);
 connectDash();
