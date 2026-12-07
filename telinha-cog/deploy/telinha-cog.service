@@ -1,0 +1,26 @@
+[Unit]
+Description=Telinha Cog touchscreen kiosk
+Requires=telinha-cog-api.service
+After=telinha-cog-api.service systemd-udevd.service
+Conflicts=telinha.service
+
+[Service]
+User=telinha
+SupplementaryGroups=video render input
+WorkingDirectory=/opt/telinha-cog
+RuntimeDirectory=telinha-cog
+RuntimeDirectoryMode=0700
+CacheDirectory=telinha-cog
+StateDirectory=telinha-cog
+Environment=XDG_RUNTIME_DIR=/run/telinha-cog
+Environment=XDG_CACHE_HOME=/var/cache/telinha-cog
+Environment=XDG_DATA_HOME=/var/lib/telinha-cog
+Environment=HOME=/var/lib/telinha-cog
+EnvironmentFile=-/etc/default/telinha-cog
+ExecStartPre=/usr/bin/python3 /opt/telinha-cog/deploy/wait_api.py
+ExecStart=/usr/bin/dbus-run-session -- /usr/bin/cog -P drm --platform-params=renderer=gles --webprocess-failure=exit http://127.0.0.1:8765/
+Restart=always
+RestartSec=3s
+
+[Install]
+WantedBy=multi-user.target

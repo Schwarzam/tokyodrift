@@ -1,0 +1,11 @@
+{
+  "name": "telinha-cog",
+  "version": "0.1.0",
+  "private": true,
+  "dependencies": {
+    "htm": "3.1.1",
+    "leaflet": "1.9.4",
+    "preact": "10.28.2",
+    "simple-keyboard": "3.8.211"
+  }
+}

@@ -1,0 +1,12 @@
+[Unit]
+Description=Telinha Cog local FastAPI backend
+After=NetworkManager.service bluetooth.service gpsd.socket
+
+[Service]
+User=telinha
+WorkingDirectory=/opt/telinha-cog
+EnvironmentFile=-/etc/default/telinha-cog
+ExecStart=/usr/bin/python3 -m uvicorn backend.app:app --ws wsproto --host 127.0.0.1 --port 8765 --no-access-log
+Restart=on-failure
+RestartSec=2s
+NoNewPrivileges=yes

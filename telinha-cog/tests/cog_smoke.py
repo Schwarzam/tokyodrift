@@ -1,0 +1,169 @@
+"""Run the real Cog frontend against deterministic local test data."""
+import json
+import os
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from urllib.request import urlopen
+
+ROOT = Path(__file__).resolve().parents[1]
+PORT = 18765
+URL = f"http://127.0.0.1:{PORT}"
+DRIVER = """
+const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+const find = selector => document.querySelector(selector);
+async function waitFor(predicate) {
+  for (let i = 0; i < 40; i++) {
+    if (predicate()) return;
+    await pause(100);
+  }
+  throw new Error(`Timeout: ${predicate}`);
+}
+const click = selector => {
+  const button = find(selector);
+  if (!button) throw new Error(`Missing control ${selector}`);
+  button.click();
+};
+function typeOnKeyboard(value) {
+  for (const key of value) {
+    const button = find(`[data-skbtn="${key}"]`);
+    for (const kind of ['pointerdown', 'pointerup'])
+      button.dispatchEvent(new PointerEvent(kind, {bubbles: true, pointerType: 'touch', pointerId: 1}));
+  }
+}
+async function run() {
+  await waitFor(() => find('#speed').textContent !== '—');
+  let rpm = find('#rpm').textContent, updates = 0;
+  const observer = new MutationObserver(() => {
+    const next = find('#rpm').textContent;
+    if (next !== rpm) { rpm = next; updates++; }
+  });
+  observer.observe(find('#rpm'), {subtree: true, childList: true, characterData: true});
+  await pause(1050);
+  observer.disconnect();
+  if (updates < 12) throw new Error(`Dash too slow: ${updates} visible updates in 1.05 seconds`);
+  click('[data-screen="wifi"]');
+  await waitFor(() => find('#wifi-connected').textContent === 'Demo Wi-Fi');
+  if (!find('#local-ip').textContent.includes('192.0.2.42'))
+    throw new Error('Local IPv4 was not visible before scanning');
+  click('#scan');
+  await waitFor(() => find('#networks button'));
+  click('#networks button');
+  await waitFor(() => find('[data-skbtn="a"]'));
+  typeOnKeyboard("abc");
+  if (find('#entry-text').value !== 'abc' || find('#entry-text').type !== 'password')
+    throw new Error('Wi-Fi touch keyboard did not enter the password');
+  find('#entry-form').requestSubmit();
+  await waitFor(() => find('#wifi-status').textContent === 'Demo connection');
+
+  click('[data-screen="map"]');
+  await waitFor(() => find('#basemap .leaflet-map-pane'));
+  click('#open-route');
+  click('#find-address');
+  typeOnKeyboard("sao");
+  find('#entry-form').requestSubmit();
+  await waitFor(() => find('#results button'));
+  click('#results button');
+  await waitFor(() => find('#basemap .map-pin.end'));
+  click('#demo-route');
+  await waitFor(() => find('#basemap svg path'));
+  if (!find('#instruction').textContent) throw new Error('Route instruction missing');
+
+  click('[data-screen="music"]');
+  await waitFor(() => find('#music-connection').textContent === 'Demo phone');
+  click('[data-media="Play"]');
+  await waitFor(() => find('#media-status').textContent === 'Demo control');
+  click('[data-screen="phone"]');
+  await waitFor(() => find('#devices button')?.textContent.includes('Connected'));
+  await waitFor(() => find('#phone-connection').textContent === 'Demo phone');
+  click('[data-screen="dash"]');
+  await waitFor(() => find('#dash-status').textContent === 'Simulation');
+  return updates;
+}
+run().then(updates => ({ok: true, updates}), error => ({ok: false, error: String(error)}))
+  .then(value => fetch('/smoke-result', {method: 'POST', body: JSON.stringify(value)}));
+"""
+
+
+def serve():
+    import uvicorn
+    from fastapi import FastAPI, Request, Response
+    from fastapi.responses import HTMLResponse
+    from backend.app import app, maps
+
+    maps.search = lambda query: [{"label": "Praça da Sé", "point": [-23.551, -46.634]}] if query == "sao" else []
+    maps.route = lambda origin, destination: {
+        "kilometers": 5.9, "minutes": 16, "points": [origin, destination],
+        "steps": [{"text": "Siga em frente", "start": 0}, {"text": "Destino", "start": 1}],
+    }
+    maps.tile = lambda *args: (404, b"", {})
+    host = FastAPI()
+    result = {}
+
+    @host.get("/")
+    async def index():
+        page = (ROOT / "web/index.html").read_text()
+        body = page.replace("</body>", '<script type="module" src="/smoke.js"></script></body>')
+        return HTMLResponse(body, headers={"Content-Security-Policy":
+            f"default-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' ws://127.0.0.1:{PORT}"})
+
+    @host.get("/smoke.js")
+    async def javascript():
+        return Response(DRIVER, media_type="application/javascript")
+
+    @host.post("/smoke-result")
+    async def complete(request: Request):
+        result.update(await request.json())
+
+    @host.get("/smoke-result")
+    async def status():
+        return result
+
+    host.mount("/", app)
+    uvicorn.run(host, host="127.0.0.1", port=PORT, ws="wsproto", access_log=False)
+
+
+def run():
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp:
+        api = subprocess.Popen([sys.executable, __file__, "--server"], cwd=ROOT,
+                               env=dict(os.environ, TELINHA_COG_DEMO="1", PYTHONPATH=str(ROOT)))
+        cog = None
+        try:
+            for _ in range(50):
+                try:
+                    with urlopen(URL + "/api/health", timeout=1):
+                        break
+                except OSError:
+                    time.sleep(.2)
+            else:
+                raise RuntimeError("FastAPI did not start")
+            env = dict(os.environ, XDG_RUNTIME_DIR=temp, XDG_CACHE_HOME=temp, XDG_DATA_HOME=temp)
+            cog = subprocess.Popen(["dbus-run-session", "--", "cog", "-P", "headless",
+                                    "--webprocess-failure=exit", URL], env=env,
+                                   start_new_session=True)
+            for _ in range(110):
+                with urlopen(URL + "/smoke-result", timeout=2) as reply:
+                    result = json.load(reply)
+                if result:
+                    if not result.get("ok"):
+                        raise RuntimeError(result.get("error"))
+                    print(f"Cog: {result['updates']} visible RPM updates in 1.05 seconds. "
+                          "Wi-Fi keyboard, address search, route rendering, and media also passed.")
+                    return
+                if cog.poll() is not None:
+                    raise RuntimeError(f"Cog exited with {cog.returncode}")
+                time.sleep(.2)
+            raise RuntimeError("Cog did not finish the smoke test")
+        finally:
+            if cog and cog.poll() is None:
+                os.killpg(cog.pid, signal.SIGTERM)
+                cog.wait(timeout=5)
+            api.terminate()
+            api.wait(timeout=5)
+
+
+if __name__ == "__main__":
+    serve() if "--server" in sys.argv else run()
