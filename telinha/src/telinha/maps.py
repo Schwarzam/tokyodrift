@@ -53,12 +53,13 @@ class MapTiles(QObject):
             self._google.ready.connect(self._google_ready)
             self._google.attributionChanged.connect(self.attributionChanged)
             self._google.error.connect(self._google_error)
-        else:
-            cache = QNetworkDiskCache(self.network)
+        self._osm_network = QNetworkAccessManager(self) if self._google else self.network
+        if not self._pack:
+            cache = QNetworkDiskCache(self._osm_network)
             cache_dir = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.CacheLocation)
             cache.setCacheDirectory(str(Path(cache_dir) / "map-tiles"))
             cache.setMaximumCacheSize(100 * 1024 * 1024)
-            self.network.setCache(cache)
+            self._osm_network.setCache(cache)
         if self._pack:
             try:
                 uri = Path(self._pack).resolve().as_uri() + "?mode=ro"
@@ -239,7 +240,8 @@ class MapTiles(QObject):
             request = QNetworkRequest(url)
             request.setRawHeader(b"User-Agent", b"Telinha/1.0 (Raspberry Pi center display)")
             request.setTransferTimeout(8000)
-            reply = self.network.get(request)
+            network = self.network if self._provider == "google" else self._osm_network
+            reply = network.get(request)
             self._pending.add((generation, key))
             reply.finished.connect(lambda: self._download_finished(generation, key, reply))
         return ""

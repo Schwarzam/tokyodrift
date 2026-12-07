@@ -22,6 +22,7 @@ Rectangle {
         const start = mapTiles.startPosition
         centerOn(start[0], start[1], start[2])
         updateViewport()
+        scheduleTiles()
     }
 
     function lonX(lon) {
@@ -82,7 +83,12 @@ Rectangle {
     Connections {
         target: mapTiles
         function onSourceReady() { map.reload() }
-        function onSourceChanged() { map.updateViewport(); map.reload() }
+        function onSourceChanged() {
+            tileModel.clear()
+            map.updateViewport()
+            map.reload()
+            map.scheduleTiles()
+        }
         function onSourceError(message) { map.hint = message }
     }
 
@@ -94,50 +100,128 @@ Rectangle {
                 Math.max(0, Math.floor(top)), Math.min(side, Math.ceil(top + height / tileSize))].join("/")
     }
 
-    function visibleTiles(bounds) {
-        const result = []
-        const [level, firstX, lastX, firstY, lastY] = bounds.split("/").map(Number)
-        const side = Math.pow(2, level)
-        for (let row = firstY; row < lastY; ++row) {
-            for (let column = firstX; column < lastX; ++column) {
-                result.push({
-                    z: level, column: column, row: row,
-                    wrapped: ((column % side) + side) % side
-                })
-            }
-        }
-        return result
+    onTileBoundsChanged: scheduleTiles()
+
+    function scheduleTiles() {
+        if (!pinch.active)
+            tileUpdate.restart()
     }
 
-    Repeater {
-        model: map.visibleTiles(map.tileBounds)
-        Image {
-            required property var modelData
-            objectName: "streetTile"
-            readonly property bool tileReady: status === Image.Ready
-            readonly property string key: modelData.z + "/" + modelData.wrapped + "/" + modelData.row
-            x: modelData.column * map.tileSize + map.offsetX
-            y: modelData.row * map.tileSize + map.offsetY
-            width: map.tileSize
-            height: map.tileSize
-            asynchronous: true
-            function loadTile() {
-                source = mapTiles.tile(modelData.z, modelData.wrapped, modelData.row)
+    Timer {
+        id: tileUpdate
+        interval: 90
+        onTriggered: map.syncTiles()
+    }
+
+    Timer {
+        id: backdropExpiry
+        interval: 2500
+        onTriggered: map.removeBackdrop()
+    }
+
+    function removeBackdrop() {
+        backdropExpiry.stop()
+        for (let i = tileModel.count - 1; i >= 0; --i) {
+            if (tileModel.get(i).level !== zoom)
+                tileModel.remove(i)
+        }
+    }
+
+    function finishTransition() {
+        if (tileUpdate.running || pinch.active)
+            return
+        for (let i = 0; i < tileRepeater.count; ++i) {
+            const tile = tileRepeater.itemAt(i)
+            if (tile && tile.level === zoom && !tile.tileReady)
+                return
+        }
+        removeBackdrop()
+    }
+
+    function syncTiles() {
+        if (pinch.active)
+            return
+        const [level, firstX, lastX, firstY, lastY] = tileBounds.split("/").map(Number)
+        const side = Math.pow(2, level)
+        const wanted = {}
+        for (let row = firstY; row < lastY; ++row) {
+            for (let column = firstX; column < lastX; ++column) {
+                const placement = level + "/" + column + "/" + row
+                wanted[placement] = { level: level, column: column, row: row, placement: placement,
+                                      wrapped: ((column % side) + side) % side }
             }
-            Component.onCompleted: loadTile()
-            Connections {
-                target: map
-                function onReloadCountChanged() { loadTile() }
-            }
-            Connections {
-                target: mapTiles
-                function onTileReady(tileKey, image) {
-                    if (tileKey === key)
+        }
+
+        let fallbackLevel = -1
+        for (let i = 0; i < tileModel.count; ++i) {
+            const tile = tileRepeater.itemAt(i)
+            if (tile && tile.level !== level && tile.tileReady
+                    && (fallbackLevel < 0 || Math.abs(tile.level - level) < Math.abs(fallbackLevel - level)))
+                fallbackLevel = tile.level
+        }
+        for (let i = tileModel.count - 1; i >= 0; --i) {
+            const entry = tileModel.get(i)
+            const tile = tileRepeater.itemAt(i)
+            if (wanted[entry.placement])
+                delete wanted[entry.placement]
+            else if (entry.level !== fallbackLevel || !tile || !tile.tileReady)
+                tileModel.remove(i)
+        }
+        for (const placement in wanted)
+            tileModel.append(wanted[placement])
+        if (fallbackLevel >= 0 && !backdropExpiry.running)
+            backdropExpiry.start()
+        Qt.callLater(map.finishTransition)
+    }
+
+    ListModel { id: tileModel }
+
+    Item {
+        anchors.fill: parent
+        Repeater {
+            id: tileRepeater
+            model: tileModel
+            Image {
+                required property int level
+                required property int column
+                required property int wrapped
+                required property int row
+                objectName: "streetTile"
+                readonly property bool tileReady: status === Image.Ready
+                readonly property string key: level + "/" + wrapped + "/" + row
+                readonly property real drawnSize: map.tileSize * Math.pow(2, map.zoom - level)
+                readonly property real worldShift: level === map.zoom ? 0
+                    : Math.round(map.centerX - (column + 0.5) / Math.pow(2, level)) * map.worldSize
+                x: column * drawnSize + map.offsetX + worldShift
+                y: row * drawnSize + map.offsetY
+                width: drawnSize
+                height: drawnSize
+                z: level === map.zoom ? 1 : 0
+                asynchronous: true
+                cache: mapTiles.provider !== "google"
+                function loadTile() {
+                    if (level !== map.zoom || tileReady)
+                        return
+                    const image = mapTiles.tile(level, wrapped, row)
+                    if (image)
                         source = image
                 }
-                function onTileFailed(tileKey) {
-                    if (tileKey === key)
-                        map.hint = "Some tiles are unavailable. Check the internet connection."
+                onTileReadyChanged: if (tileReady) Qt.callLater(map.finishTransition)
+                Component.onCompleted: loadTile()
+                Connections {
+                    target: map
+                    function onReloadCountChanged() { loadTile() }
+                }
+                Connections {
+                    target: mapTiles
+                    function onTileReady(tileKey, image) {
+                        if (tileKey === key)
+                            source = image
+                    }
+                    function onTileFailed(tileKey) {
+                        if (tileKey === key && level === map.zoom)
+                            map.hint = "Some tiles are unavailable. Check the internet connection."
+                    }
                 }
             }
         }
@@ -286,6 +370,44 @@ Rectangle {
         y: visible ? map.offsetY + map.latY(activePosition[1]) * map.worldSize - height / 2 : 0
     }
 
+    function applyPinch(startZoom, scale, anchorX, anchorY, position) {
+        setZoom(Math.round(startZoom + Math.log2(Math.max(scale, 0.01))))
+        const x = anchorX - (position.x - width / 2) / worldSize
+        centerX = ((x % 1) + 1) % 1
+        centerY = Math.max(0, Math.min(1, anchorY - (position.y - height / 2) / worldSize))
+    }
+
+    PinchHandler {
+        id: pinch
+        target: null
+        minimumPointCount: 2
+        maximumPointCount: 2
+        rotationAxis.enabled: false
+        property int startZoom: 0
+        property real anchorX: 0
+        property real anchorY: 0
+
+        function updateMap() {
+            if (active)
+                map.applyPinch(startZoom, activeScale, anchorX, anchorY, centroid.position)
+        }
+
+        onActiveChanged: {
+            if (active) {
+                backdropExpiry.stop()
+                startZoom = map.zoom
+                anchorX = (centroid.position.x - map.offsetX) / map.worldSize
+                anchorY = (centroid.position.y - map.offsetY) / map.worldSize
+                if (routing.following)
+                    routing.follow()
+            } else {
+                map.scheduleTiles()
+            }
+        }
+        onScaleChanged: updateMap()
+        onTranslationChanged: updateMap()
+    }
+
     DragHandler {
         id: drag
         target: null
@@ -301,7 +423,7 @@ Rectangle {
             }
         }
         onActiveTranslationChanged: {
-            if (active) {
+            if (active && !pinch.active) {
                 const x = startX - activeTranslation.x / map.worldSize
                 map.centerX = ((x % 1) + 1) % 1
                 map.centerY = Math.max(0, Math.min(1, startY - activeTranslation.y / map.worldSize))

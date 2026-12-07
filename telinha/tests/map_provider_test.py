@@ -12,8 +12,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QT_QUICK_BACKEND", "software")
 
-from PyQt6.QtCore import QPointF, QObject, Qt, pyqtSignal
-from PyQt6.QtGui import QGuiApplication
+from PyQt6.QtCore import QByteArray, QBuffer, QIODevice, QPointF, QObject, Qt, pyqtSignal
+from PyQt6.QtGui import QGuiApplication, QImage
 from PyQt6.QtQuick import QQuickView
 from PyQt6.QtTest import QTest
 from PyQt6.QtNetwork import QNetworkReply
@@ -94,6 +94,8 @@ class MapProviderTest(unittest.TestCase):
             with patch.object(maps, "GoogleTiles", FakeGoogleTiles):
                 tiles = maps.MapTiles()
                 self.assertTrue(tiles.googleAvailable)
+                self.assertIsNone(tiles.network.cache())
+                self.assertIsNotNone(tiles._osm_network.cache())
                 self.assertEqual(tiles.provider, "google")
                 self.assertIn("Map data", tiles.attribution)
                 tiles.updateViewport(10, 1.0, -1.0, 2.0, -2.0)
@@ -108,6 +110,60 @@ class MapProviderTest(unittest.TestCase):
                 tiles._google_error("bad key")
                 self.assertEqual(tiles.provider, "osm")
                 self.assertIn("OpenStreetMap", errors[-1])
+
+    def test_map_reuses_visible_tiles_and_keeps_previous_zoom_until_ready(self):
+        image = QImage(256, 256, QImage.Format.Format_RGB32)
+        image.fill(0xff438364)
+        data = QByteArray()
+        buffer = QBuffer(data)
+        buffer.open(QIODevice.OpenModeFlag.WriteOnly)
+        self.assertTrue(image.save(buffer, "PNG"))
+        tile_source = maps.MapTiles._image(bytes(data))
+
+        def walk(item):
+            yield item
+            for child in item.childItems():
+                yield from walk(child)
+
+        with patch.dict(os.environ, {"TELINHA_GPSD": "0", "TELINHA_MAP_PACK": "/nonexistent.mbtiles",
+                                    "TELINHA_MAP_START": "0,20,4"}):
+            with patch.object(maps.MapTiles, "_offline_tile",
+                              side_effect=lambda z, x, y: tile_source if z == 4 else ""):
+                view = create_view(TelemetryModel(SimulatedSpeeduino()))
+                self.assertEqual(view.status(), QQuickView.Status.Ready)
+                view.resize(1024, 600)
+                view.show()
+                view.rootObject().setProperty("page", 3)
+                QTest.qWait(300)
+                root = view.rootObject()
+                street = next(item for item in walk(root) if item.objectName() == "streetMap")
+
+                def tiles():
+                    return {item.property("key"): item for item in walk(street)
+                            if item.objectName() == "streetTile"}
+
+                before = tiles()
+                self.assertTrue(before)
+                self.assertTrue(all(item.property("tileReady") for item in before.values()))
+                street.setProperty("centerX", street.property("centerX") + 0.04)
+                QTest.qWait(250)
+                panned = tiles()
+                shared = before.keys() & panned.keys()
+                self.assertTrue(shared)
+                self.assertTrue(all(before[key] is panned[key] for key in shared))
+                street.setProperty("zoom", 5)
+                QTest.qWait(260)
+                zooming = tiles()
+                self.assertTrue(any(key.startswith("4/") and item.property("tileReady")
+                                    for key, item in zooming.items()))
+                current = [key for key in zooming if key.startswith("5/")]
+                self.assertTrue(current)
+                backend = view.rootContext().contextProperty("mapTiles")
+                for key in current:
+                    backend.tileReady.emit(key, tile_source)
+                QTest.qWait(250)
+                self.assertEqual(set(tiles()), set(current))
+                view.close()
 
     def test_map_tab_switches_sources(self):
         with patch.dict(os.environ, {"TELINHA_GOOGLE_MAPS_KEY": "test-key", "TELINHA_GPSD": "0",
