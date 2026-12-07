@@ -1,0 +1,12 @@
+[Unit]
+Description=Telinha speaker volume control
+
+[Socket]
+ListenStream=/run/telinha-cog-volume.sock
+SocketGroup=telinha
+SocketMode=0660
+Accept=yes
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

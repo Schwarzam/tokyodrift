@@ -11,6 +11,15 @@ from gi.repository import GLib
 BLUEZ = "org.bluez"
 AGENT = BLUEZ + ".Agent1"
 AGENT_PATH = "/org/telinha/PairingAgent"
+DEVICE = BLUEZ + ".Device1"
+PROPERTIES = "org.freedesktop.DBus.Properties"
+AUDIO_SERVICES = {
+    "0000110b-0000-1000-8000-00805f9b34fb",
+    "0000110c-0000-1000-8000-00805f9b34fb",
+    "0000110d-0000-1000-8000-00805f9b34fb",
+    "0000110e-0000-1000-8000-00805f9b34fb",
+    "0000110f-0000-1000-8000-00805f9b34fb",
+}
 
 
 def report(kind, value):
@@ -25,6 +34,16 @@ class PairingAgent(dbus.service.Object):
     pending = None
 
     stop = None
+
+    def __init__(self, bus, path):
+        super().__init__(bus, path)
+        self.bus = bus
+
+    @dbus.service.method(AGENT, in_signature="os", out_signature="")
+    def AuthorizeService(self, device, uuid):
+        properties = dbus.Interface(self.bus.get_object(BLUEZ, device), PROPERTIES)
+        if uuid.lower() not in AUDIO_SERVICES or not properties.Get(DEVICE, "Paired"):
+            raise Rejected("Only paired Bluetooth audio devices are authorized")
 
     def confirm(self, value, accept, reject):
         if self.pending:
@@ -93,7 +112,12 @@ def discoverable(bus, objects):
 
     def device_changed(interface, changed, _invalidated, path):
         nonlocal paired
-        if interface == BLUEZ + ".Device1" and changed.get("Paired") and path.startswith(adapter_path + "/"):
+        if interface == DEVICE and changed.get("Paired") and path.startswith(adapter_path + "/"):
+            try:
+                peer = dbus.Interface(bus.get_object(BLUEZ, path), PROPERTIES)
+                peer.Set(DEVICE, "Trusted", dbus.Boolean(True, variant_level=1))
+            except dbus.DBusException:
+                pass  # Selecting the paired phone in Telinha retries authorization.
             paired = True
             loop.quit()
 

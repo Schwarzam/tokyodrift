@@ -97,15 +97,17 @@ class Bluetooth:
 
     def _connected(self, inventory):
         connected = [device for device in inventory["devices"] if device["connected"]]
-        return (next((device for device in connected if device["address"] == self._preferred), None)
-                or next((device for device in connected if device["streaming"]), None)
+        return (next((device for device in connected if device["streaming"]), None)
+                or next((device for device in connected if device["audioConnected"]), None)
+                or next((device for device in connected if device["address"] == self._preferred), None)
                 or next((device for device in connected if device["player"] or device["controller"]), None)
                 or next((device for device in connected if device["mediaCandidate"]), None))
 
     async def live_state(self):
         inventory = await self._read_bluez()
         device = self._connected(inventory)
-        link = ({key: device[key] for key in ("name", "title", "artist", "playback", "streaming", "positionMs", "durationMs")}
+        link = ({key: device[key] for key in ("name", "title", "artist", "playback", "audioConnected",
+                                             "streaming", "positionMs", "durationMs")}
                 if device else None)
         if link:
             link["mediaControls"] = bool(device["player"] or device["controller"])
@@ -114,7 +116,7 @@ class Bluetooth:
 
     async def devices(self):
         inventory = await self._read_bluez()
-        return [{key: device[key] for key in ("address", "name", "connected")}
+        return [{key: device[key] for key in ("address", "name", "connected", "audioConnected")}
                 for device in inventory["devices"]]
 
     async def start(self):
@@ -176,21 +178,34 @@ class Bluetooth:
         inventory = await self._read_bluez(refresh=True)
         device = next((item for item in inventory["devices"]
                        if item["address"].upper() == address.upper()), None)
-        if not device:
+        if not device or device["blocked"]:
             raise HardwareError("Select a previously paired device.")
-        from dbus import DBusException
-        from .bluetooth_bus import DEVICE, invoke
+        from dbus import Boolean, DBusException
+        from .bluetooth_bus import AUDIO_SOURCE, DEVICE, PROPERTIES, invoke
 
-        if not device["connected"]:
-            try:
+        try:
+            if device["mediaCandidate"]:
+                if not inventory["audioSink"]:
+                    raise HardwareError("The Pi is not advertising Bluetooth audio.")
+                if not device["trusted"]:
+                    await asyncio.to_thread(invoke, device["path"], PROPERTIES, "Set",
+                                            DEVICE, "Trusted", Boolean(True, variant_level=1))
+                if not device["audioConnected"]:
+                    await asyncio.to_thread(invoke, device["path"], DEVICE, "ConnectProfile", AUDIO_SOURCE)
+            elif not device["connected"]:
                 await asyncio.to_thread(invoke, device["path"], DEVICE, "Connect")
-            except DBusException as exc:
-                snapshot = await self._read_bluez(refresh=True)
-                if not any(item["address"] == device["address"] and item["connected"]
-                           for item in snapshot["devices"]):
-                    raise HardwareError("The phone did not accept the Bluetooth connection.") from exc
+        except DBusException as exc:
+            snapshot = await self._read_bluez(refresh=True)
+            flag = "audioConnected" if device["mediaCandidate"] else "connected"
+            if not any(item["address"] == device["address"] and item[flag] for item in snapshot["devices"]):
+                if device["mediaCandidate"]:
+                    raise HardwareError("Music audio did not connect. Open Bluetooth settings on your phone and try again.") from exc
+                raise HardwareError("The device did not accept the Bluetooth connection.") from exc
         self._preferred = device["address"]
         self._snapshot = None
+        if device["mediaCandidate"]:
+            return "Select the Pi as the audio output on your phone."
+        return "Bluetooth link connected."
 
     async def media(self, action):
         device = self._connected(await self._read_bluez(refresh=True))

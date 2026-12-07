@@ -16,7 +16,7 @@ DRIVER = """
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 const find = selector => document.querySelector(selector);
 async function waitFor(predicate) {
-  for (let i = 0; i < 40; i++) {
+  for (let i = 0; i < 60; i++) {
     if (predicate()) return;
     await pause(100);
   }
@@ -69,34 +69,65 @@ async function run() {
   click('#results button');
   await waitFor(() => find('#basemap .map-pin.end'));
   click('#demo-route');
-  await waitFor(() => find('#basemap svg path'));
-  if (!find('#instruction').textContent) throw new Error('Route instruction missing');
+  await waitFor(() => find('#instruction').textContent === 'Siga em frente');
+  if (!find('#basemap path[stroke="#177bc5"]')) throw new Error('Route line missing');
   await waitFor(() => !find('#map-provider').hidden);
   click('#map-provider');
   await waitFor(() => find('#google-layout iframe')?.src.includes('/maps/embed/v1/view'));
   if (!find('#street-map-layout').hidden) throw new Error('Street map remained visible in Google mode');
+  const sandbox = find('#google-layout iframe').sandbox;
+  if (!sandbox.contains('allow-scripts') || [...sandbox].some(flag =>
+      flag.startsWith('allow-top-navigation') || flag.startsWith('allow-popups')))
+    throw new Error('Google Maps can leave the kiosk');
   click('#google-route');
   await waitFor(() => find('#google-layout iframe')?.src.includes('/maps/embed/v1/directions'));
-  click('#map-provider');
-  await waitFor(() => !find('#street-map-layout').hidden);
+  click('#navigate');
+  await waitFor(() => !find('#street-map-layout').hidden
+    && find('#navigation-instruction').textContent === 'Siga em frente');
+  if (find('#navigate').textContent !== 'End navigation') throw new Error('Navigation did not start');
+  if (getComputedStyle(find('#basemap')).transform === 'none')
+    throw new Error('Navigation did not tilt the map');
+  const position = point => fetch('/smoke-gps', {method: 'POST', body: JSON.stringify(point)});
+  await position([-23.558, -46.650]);
+  await waitFor(() => find('#navigation-instruction').textContent === 'Destino'
+    && /(?:m|km)$/.test(find('#navigation-distance').textContent));
+  await position([-23.57, -46.66]);
+  await waitFor(() => find('#navigation-instruction').textContent === 'Rerouted from GPS');
+  await position([-23.5504, -46.6351]);
+  await waitFor(() => find('#navigation-instruction').textContent === 'You’ve arrived.');
+  if (getComputedStyle(find('#basemap')).transform !== 'none')
+    throw new Error('Map did not return to the flat view on arrival');
 
   click('[data-screen="music"]');
-  await waitFor(() => find('#music-connection').textContent === 'Demo phone');
+  await waitFor(() => find('#music-connection').textContent === 'Demo phone · Audio connected');
   if (find('#playback-state').textContent !== 'Paused' || find('#track-elapsed').textContent !== '1:02'
       || find('#track-duration').textContent !== '3:28')
     throw new Error('Music did not display the paused track and timing');
   await pause(350);
   if (find('#track-elapsed').textContent !== '1:02') throw new Error('Paused time advanced');
+  await waitFor(() => find('#speaker-percent').textContent === '40%' && !find('#speaker-level').disabled);
+  find('#speaker-level').value = 55;
+  find('#speaker-level').dispatchEvent(new Event('input', {bubbles: true}));
+  find('#speaker-level').value = 57;
+  find('#speaker-level').dispatchEvent(new Event('input', {bubbles: true}));
+  await pause(1400);
+  const speaker = await (await fetch('/api/speaker-volume')).json();
+  if (speaker.level !== 57 || find('#speaker-percent').textContent !== '57%')
+    throw new Error('Slider input did not persist through the next volume refresh');
+  click('#speaker-mute');
+  await waitFor(() => find('#speaker-mute').textContent === 'Unmute');
+  click('#speaker-mute');
+  await waitFor(() => find('#speaker-mute').textContent === 'Mute');
   click('[data-media="Play"]');
   await waitFor(() => find('#media-status').textContent === 'Demo control');
   click('[data-screen="phone"]');
-  await waitFor(() => find('#devices button')?.textContent.includes('Connected'));
-  await waitFor(() => find('#phone-connection').textContent === 'Demo phone');
+  await waitFor(() => find('#devices button')?.textContent.includes('Audio connected'));
+  await waitFor(() => find('#phone-connection').textContent === 'Demo phone · Audio connected');
   click('[data-screen="dash"]');
   await waitFor(() => find('#dash-status').textContent === 'Simulation');
   return updates;
 }
-run().then(updates => ({ok: true, updates}), error => ({ok: false, error: String(error)}))
+run().then(updates => ({ok: true, updates}), error => ({ok: false, error: String(error) + " · " + find("#navigation-instruction")?.textContent}))
   .then(value => fetch('/smoke-result', {method: 'POST', body: JSON.stringify(value)}));
 """
 
@@ -110,11 +141,23 @@ def serve():
     maps.search = lambda query: [{"label": "Praça da Sé", "point": [-23.551, -46.634]}] if query == "sao" else []
     maps.route = lambda origin, destination: {
         "kilometers": 5.9, "minutes": 16, "points": [origin, destination],
-        "steps": [{"text": "Siga em frente", "start": 0}, {"text": "Destino", "start": 1}],
+        "steps": [{"text": "Rerouted from GPS" if origin[0] == -23.57 else "Siga em frente", "start": 0},
+                  {"text": "Destino", "start": 1}],
     }
     maps.tile = lambda *args: (404, b"", {})
     host = FastAPI()
     result = {}
+    position = [-23.562, -46.657]
+
+    @host.get("/api/gps")
+    async def gps():
+        return {"position": position, "status": "Demo GPS fix"}
+
+    @host.post("/smoke-gps")
+    async def set_gps(request: Request):
+        nonlocal position
+        position = await request.json()
+
 
     @host.get("/")
     async def index():
@@ -165,7 +208,7 @@ def run():
                     if not result.get("ok"):
                         raise RuntimeError(result.get("error"))
                     print(f"Cog: {result['updates']} visible RPM updates in 1.05 seconds. "
-                          "Wi-Fi keyboard, address search, route rendering, and media also passed.")
+                          "Wi-Fi keyboard, address search, 2.5D navigation, rerouting, media, and volume also passed.")
                     return
                 if cog.poll() is not None:
                     raise RuntimeError(f"Cog exited with {cog.returncode}")

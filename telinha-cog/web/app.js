@@ -16,7 +16,9 @@ async function api(path, data) {
   });
   if (!response.ok) {
     const body = await response.json().catch(() => ({}));
-    throw new Error(typeof body.detail === "string" ? body.detail : "Service unavailable.");
+    const error = new Error(typeof body.detail === "string" ? body.detail : "Service unavailable.");
+    error.status = response.status;
+    throw error;
   }
   return response.json();
 }
@@ -270,12 +272,17 @@ function updateTimeline(connection) {
 
 function showConnection(state) {
   const connection = state.connection;
-  const label = !state.powered ? "Bluetooth off" : connection ? connection.name : "No phone connected";
+  const label = !state.powered ? "Bluetooth off"
+    : !connection ? "No phone connected"
+    : !connection.audioConnected ? `${connection.name} · Bluetooth link only`
+    : `${connection.name} · Audio connected`;
   text("phone-connection", label);
-  text("music-connection", connection?.streaming ? `${label} · Audio active` : label);
+  text("music-connection", connection?.streaming ? `${connection.name} · Audio active` : label);
   text("track-title", connection?.title || "Spotify");
   let detail = "Connect your phone for audio and playback controls.";
   if (!state.audioSink && state.powered) detail = "The Pi is not advertising Bluetooth audio.";
+  else if (connection && !connection.audioConnected)
+    detail = "In Phone, tap your paired device to connect music audio.";
   else if (connection?.artist) detail = connection.artist;
   else if (connection && !connection.mediaControls)
     detail = "Open Spotify on your phone and select the Pi as its audio output.";
@@ -310,7 +317,8 @@ async function refreshDevices() {
   try {
     const devices = await api("/bluetooth/devices");
     byId("devices").replaceChildren(...devices.map(device => item(
-      (device.name || device.address) + (device.connected ? " · Connected" : ""), async () => {
+      (device.name || device.address) + (device.audioConnected ? " · Audio connected"
+        : device.connected ? " · Bluetooth link" : ""), async () => {
       phoneStatusOverride = "Connecting…";
       text("phone-status", phoneStatusOverride);
       try {
@@ -336,6 +344,73 @@ for (const [id, answer] of [["accept", "yes"], ["reject", "no"]]) {
   bind(id, () => api("/bluetooth/answer", {answer}).catch(error => text("phone-status", error.message)));
 }
 bind("music-phone", () => document.querySelector('[data-screen="phone"]').click());
+const speakerLevel = byId("speaker-level");
+const speakerMute = byId("speaker-mute");
+let speakerState, speakerRevision = 0, speakerSaving = false;
+let pendingSpeakerLevel, speakerTimer;
+
+function showSpeakerVolume(state) {
+  speakerState = state;
+  speakerLevel.value = state.level;
+  text("speaker-percent", `${state.level}%`);
+  text("speaker-mute", state.muted ? "Unmute" : "Mute");
+  text("speaker-status", "");
+  speakerLevel.disabled = speakerMute.disabled = false;
+}
+
+async function refreshSpeakerVolume() {
+  if (speakerSaving || pendingSpeakerLevel !== undefined) return;
+  const revision = speakerRevision;
+  try {
+    const state = await api("/speaker-volume");
+    if (revision === speakerRevision) showSpeakerVolume(state);
+  } catch (error) {
+    if (revision !== speakerRevision) return;
+    speakerLevel.disabled = speakerMute.disabled = true;
+    text("speaker-status", error.message);
+  }
+}
+
+async function saveSpeakerVolume(path, data) {
+  ++speakerRevision;
+  speakerSaving = true;
+  speakerMute.disabled = true;
+  try {
+    speakerState = await api(path, data);
+    if (pendingSpeakerLevel === undefined) showSpeakerVolume(speakerState);
+  } catch (error) {
+    if (pendingSpeakerLevel === undefined) {
+      if (speakerState) showSpeakerVolume(speakerState);
+      text("speaker-status", error.message);
+    }
+  } finally {
+    speakerSaving = false;
+    if (speakerTimer === undefined) sendSpeakerLevel();
+  }
+}
+
+function sendSpeakerLevel() {
+  speakerTimer = undefined;
+  if (speakerSaving || pendingSpeakerLevel === undefined) return;
+  const level = pendingSpeakerLevel;
+  pendingSpeakerLevel = undefined;
+  saveSpeakerVolume("/speaker-volume", {level});
+}
+
+speakerLevel.addEventListener("input", () => {
+  ++speakerRevision;
+  pendingSpeakerLevel = speakerLevel.valueAsNumber;
+  text("speaker-percent", `${pendingSpeakerLevel}%`);
+  clearTimeout(speakerTimer);
+  speakerTimer = setTimeout(sendSpeakerLevel, 150);
+});
+speakerLevel.addEventListener("change", () => {
+  clearTimeout(speakerTimer);
+  sendSpeakerLevel();
+});
+bind("speaker-mute", () => {
+  if (!speakerSaving) saveSpeakerVolume("/speaker-volume/mute", {muted: !speakerState.muted});
+});
 document.querySelectorAll("[data-media]").forEach(button => button.addEventListener("click", async () => {
   try {
     text("media-status", (await api("/bluetooth/media", {action: button.dataset.media})).status);
@@ -357,12 +432,14 @@ async function googleMap(options) {
   if (!googleMode || request !== googleRequest) return;
   const frame = document.createElement("iframe");
   frame.title = "Google Maps";
+  frame.setAttribute("sandbox", "allow-scripts allow-same-origin");
   frame.referrerPolicy = "strict-origin-when-cross-origin";
   frame.src = response.url;
   byId("google-layout").replaceChildren(frame);
 }
 
 function setMapProvider(google) {
+  if (google) stopNavigation();
   googleMode = google;
   ++googleRequest;
   byId("street-map-layout").hidden = google;
@@ -394,7 +471,8 @@ bind("google-search", () => {
 });
 
 let map, positionMarker, routeLine, route, gps = null;
-let picking = null, following = false, locatePending = false, step = 0, progress = 0;
+let picking = null, locatePending = false, step = 0, progress = 0;
+let navigation = null;
 const stops = {start: null, end: null};
 const pins = {start: null, end: null};
 let routeRevision = 0;
@@ -403,17 +481,14 @@ function showMap() {
   if (googleMode) return;
   if (!map) {
     const [lat, lon, zoom] = mapStart;
-    map = L.map("basemap", {zoomControl: false}).setView([lat, lon], zoom);
+    map = L.map("basemap", {zoomControl: false, attributionControl: false}).setView([lat, lon], zoom);
     L.control.zoom({position: "topright"}).addTo(map);
-    map.attributionControl.setPrefix(false);
     L.tileLayer("/tiles/{z}/{x}/{y}.png", {
-      maxZoom: 19, keepBuffer: 3, updateWhenIdle: true, updateWhenZooming: false,
-      attribution: "© OpenStreetMap contributors"
+      maxZoom: 19, keepBuffer: 3, updateWhenIdle: true, updateWhenZooming: false
     }).addTo(map);
     map.on("click", event => {
       if (picking) select(picking, [event.latlng.lat, event.latlng.lng]);
     });
-    map.on("dragstart", () => setFollowing(false));
   }
   requestAnimationFrame(() => map.invalidateSize());
 }
@@ -457,11 +532,13 @@ function select(endpoint, point) {
   stops[endpoint] = point;
   picking = null;
   routeRevision++;
+  byId("calculate").disabled = false;
   if (routeLine) map.removeLayer(routeLine);
   routeLine = undefined;
   route = undefined;
   byId("guidance").hidden = true;
-  setFollowing(false);
+  stopNavigation();
+  byId("navigate").hidden = !stops.end;
   if (pins[endpoint]) map.removeLayer(pins[endpoint]);
   pins[endpoint] = L.marker(point, {icon: L.divIcon({
     className: endpoint === "start" ? "map-pin" : "map-pin end",
@@ -470,32 +547,57 @@ function select(endpoint, point) {
   text("route-status", stops.end && (stops.start || gps) ? "Ready to calculate." : "Choose the other point.");
 }
 
-async function calculate() {
-  const origin = stops.start || gps;
+async function calculate(origin = stops.start || gps, session = null) {
   if (!origin || !stops.end) {
     text("route-status", "Set a starting point or use GPS, then choose a destination.");
     return;
   }
   const revision = ++routeRevision;
   byId("calculate").disabled = true;
-  text("route-status", "Calculating…");
+  if (session) session.routing = true;
+  else text("route-status", "Calculating…");
   try {
     const next = await api("/map/route", {origin, destination: stops.end});
     if (revision !== routeRevision) return;
     route = next;
     route.projected = route.points.map(point => L.CRS.EPSG3857.project(L.latLng(point)));
+    let meters = 0;
+    route.distances = route.points.map((point, index) => {
+      if (index > 0) meters += L.latLng(point).distanceTo(route.points[index - 1]);
+      return meters;
+    });
     if (routeLine) map.removeLayer(routeLine);
     routeLine = L.polyline(route.points, {color: "#177bc5", weight: 6, opacity: .9}).addTo(map);
-    map.fitBounds(routeLine.getBounds(), {padding: [35, 35]});
     step = 0;
     progress = 0;
     byId("guidance").hidden = false;
     text("route-status", `${route.kilometers.toFixed(1)} km · ${route.minutes} min`);
     showStep();
-  } catch (error) { if (revision === routeRevision) text("route-status", error.message); }
-  finally { byId("calculate").disabled = false; }
+    if (session) {
+      session.routing = false;
+      if (gps) {
+        positionMap(gps);
+        updateStep(gps);
+      } else {
+        navigationMessage("Waiting for a GPS fix.");
+      }
+    } else if (route.points.length > 1) {
+      map.fitBounds(routeLine.getBounds(), {padding: [35, 35]});
+    }
+  } catch (error) {
+    if (revision !== routeRevision) return;
+    if (session) {
+      session.routing = false;
+      session.retryAt = performance.now() + (error.status === 429 ? 1000 : 15000);
+      navigationMessage(`Route unavailable. Retrying shortly. ${error.message}`);
+    } else {
+      text("route-status", error.message);
+    }
+  } finally {
+    if (revision === routeRevision) byId("calculate").disabled = Boolean(navigation);
+  }
 }
-bind("calculate", calculate);
+bind("calculate", () => calculate());
 bind("demo-route", () => {
   select("start", [-23.5614, -46.6559]);
   select("end", [-23.5504, -46.6351]);
@@ -505,13 +607,29 @@ bind("demo-route", () => {
 function showStep() {
   if (route) text("instruction", route.steps[step]?.text || "");
 }
-function setFollowing(value) {
-  following = value;
-  text("follow", value ? "Stop following" : "Follow GPS");
+
+function navigationMessage(instruction, distance = "") {
+  text("navigation-distance", distance);
+  text("navigation-instruction", instruction);
 }
+
+function stopNavigation() {
+  byId("navigation-banner").hidden = true;
+  if (navigation) {
+    ++routeRevision;
+    navigation = null;
+    byId("map").classList.remove("is-navigating");
+    map.keyboard.enable();
+    map.invalidateSize({pan: false});
+    if (gps) map.panTo(gps, {animate: false});
+    requestAnimationFrame(() => map.invalidateSize());
+    byId("calculate").disabled = false;
+  }
+  text("navigate", "Start navigation");
+}
+
 function navigateStep(delta) {
-  if (!route) return;
-  setFollowing(false);
+  if (!route || navigation) return;
   step = Math.min(route.steps.length - 1, Math.max(0, step + delta));
   showStep();
   const point = route.points[route.steps[step]?.start];
@@ -519,24 +637,57 @@ function navigateStep(delta) {
 }
 bind("prev-step", () => navigateStep(-1));
 bind("next-step", () => navigateStep(1));
-bind("follow", () => {
-  if (!gps) { text("instruction", "Waiting for a GPS fix."); return; }
-  setFollowing(!following);
-  if (following) {
-    progress = 0;
+bind("navigate", () => {
+  if (navigation) {
+    stopNavigation();
+    return;
+  }
+  if (googleMode) setMapProvider(false);
+  byId("navigation-banner").hidden = false;
+  openRoute(false);
+  ++routeRevision;
+  if (routeLine) map.removeLayer(routeLine);
+  routeLine = undefined;
+  route = undefined;
+  byId("guidance").hidden = true;
+  navigation = {offRouteFixes: 0, retryAt: 0, routing: false};
+  byId("map").classList.add("is-navigating");
+  map.keyboard.disable();
+  map.invalidateSize({pan: false});
+  byId("calculate").disabled = true;
+  text("navigate", "End navigation");
+  if (gps) {
     positionMap(gps);
     updateStep(gps);
+  } else {
+    navigationMessage("Waiting for a GPS fix.");
   }
 });
 
 function positionMap(point) {
-  if (locatePending || following) {
-    map.setView(point, Math.max(16, map.getZoom()), {animate: false});
+  if (locatePending || navigation) {
+    const zoom = Math.max(16, map.getZoom());
+    const center = navigation
+      ? map.unproject(map.project(point, zoom).subtract([0, map.getSize().y * .14]), zoom)
+      : point;
+    map.setView(center, zoom, {animate: false});
     locatePending = false;
   }
 }
 function updateStep(point) {
-  if (!following || !route) return;
+  const session = navigation;
+  if (!session || session.routing || performance.now() < session.retryAt) return;
+  if (!route) {
+    navigationMessage("Calculating route…");
+    calculate(point, session);
+    return;
+  }
+  if (L.latLng(point).distanceTo(stops.end) <= 30) {
+    stopNavigation();
+    byId("navigation-banner").hidden = false;
+    navigationMessage("You’ve arrived.");
+    return;
+  }
   let nearest = progress, distance = Infinity;
   const current = L.CRS.EPSG3857.project(L.latLng(point));
   const groundScale = Math.cos(point[0] * Math.PI / 180);
@@ -552,13 +703,26 @@ function updateStep(point) {
     if (meters < distance) { nearest = i + t; distance = meters; }
   }
   if (distance > 90) {
-    text("instruction", "Off route · set the start from GPS and calculate again.");
+    session.offRouteFixes++;
+    if (session.offRouteFixes >= 3) {
+      session.offRouteFixes = 0;
+      navigationMessage("Off route · recalculating…");
+      calculate(point, session);
+    }
     return;
   }
+  session.offRouteFixes = 0;
   progress = Math.max(progress, nearest);
   const next = route.steps.findIndex(maneuver => maneuver.start >= progress);
   step = next < 0 ? route.steps.length - 1 : next;
   showStep();
+  const segment = Math.floor(progress);
+  const startDistance = route.distances[segment];
+  const segmentLength = (route.distances[segment + 1] ?? startDistance) - startDistance;
+  const remaining = route.distances[route.steps[step]?.start] - startDistance - segmentLength * (progress - segment);
+  const label = remaining >= 1000 ? `${(remaining / 1000).toFixed(1)} km`
+    : remaining >= 10 ? `${Math.round(remaining / 10) * 10} m` : "";
+  navigationMessage(route.steps[step]?.text || "Continue along the route.", label);
 }
 
 async function gpsState() {
@@ -572,7 +736,10 @@ async function gpsState() {
     text("gps-status", response.status);
     if (!gps) {
       if (positionMarker) { map.removeLayer(positionMarker); positionMarker = null; }
-      if (following) text("instruction", "Waiting for a GPS fix.");
+      if (navigation) {
+        navigation.offRouteFixes = 0;
+        navigationMessage("Waiting for a GPS fix.");
+      }
       return;
     }
     if (!positionMarker) positionMarker = L.circleMarker(gps, {
@@ -581,7 +748,14 @@ async function gpsState() {
     else positionMarker.setLatLng(gps);
     positionMap(gps);
     updateStep(gps);
-  } catch (error) { text("gps-status", error.message); }
+  } catch (error) {
+    gps = null;
+    if (navigation) {
+      navigation.offRouteFixes = 0;
+      navigationMessage("GPS unavailable.");
+    }
+    text("gps-status", error.message);
+  }
 }
 
 async function poll() {
@@ -589,7 +763,8 @@ async function poll() {
   polling = true;
   try {
     if (screen === "map") await gpsState();
-    if (screen === "phone" || screen === "music") await phoneState();
+    if (screen === "phone") await phoneState();
+    if (screen === "music") await Promise.all([phoneState(), refreshSpeakerVolume()]);
   } finally { polling = false; }
 }
 setInterval(poll, 1200);

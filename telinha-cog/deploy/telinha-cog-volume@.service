@@ -1,0 +1,11 @@
+[Unit]
+Description=Telinha speaker volume request
+
+[Service]
+User=nobody
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+ExecStart=/usr/bin/python3 /opt/telinha-cog/deploy/speaker_volume.py
+RuntimeMaxSec=8s
+NoNewPrivileges=yes

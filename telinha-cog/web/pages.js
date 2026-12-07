@@ -26,10 +26,18 @@ export function MapsPage({ hidden }) {
         <button id="map-provider" hidden>Google Maps</button>
         <button id="google-search" hidden>Find a place</button>
         <button id="google-route" hidden>Show route</button>
+        <button id="navigate" class="primary" hidden>Start navigation</button>
         <p id="gps-status" class="status" role="status"></p>
       </div>
+      <div id="navigation-banner" class="panel" role="status" hidden>
+        <span id="navigation-distance"></span>
+        <span id="navigation-instruction"></span>
+      </div>
       <div class="map-layout" id="street-map-layout">
-        <div id="basemap" aria-label="Street map"></div>
+        <div class="map-viewport">
+          <div id="basemap" aria-label="Street map"></div>
+          <small class="map-credits">© OpenStreetMap contributors</small>
+        </div>
         <aside id="route-panel" class="panel" hidden>
           <div class="spread"><h2>Route</h2><button id="route-close" aria-label="Close route panel">×</button></div>
           <div class="row">
@@ -39,13 +47,12 @@ export function MapsPage({ hidden }) {
           <div class="row">
             <button id="from-gps">Use GPS</button><button id="calculate" class="primary">Calculate</button>
           </div>
-          <p id="route-status" role="status">Choose a start and destination on the map.</p>
+          <p id="route-status" role="status">Choose a destination. Set a start to preview a different route.</p>
           <div id="guidance" hidden>
             <p id="instruction" role="status"></p>
             <div class="row">
               <button id="prev-step" aria-label="Previous instruction">‹</button>
               <button id="next-step" aria-label="Next instruction">›</button>
-              <button id="follow">Follow GPS</button>
             </div>
           </div>
           <button id="demo-route" class="subtle">Example route</button>
@@ -74,6 +81,13 @@ export function MusicPage({ hidden }) {
           <button data-media="Play" class="primary">Play</button>
           <button data-media="Pause">Pause</button>
           <button data-media="Next">Next</button>
+        </div>
+        <div class="speaker-volume">
+          <label for="speaker-level">Volume</label>
+          <input id="speaker-level" type="range" min="0" max="100" disabled />
+          <output id="speaker-percent" for="speaker-level">—</output>
+          <button id="speaker-mute" disabled>Mute</button>
+          <p id="speaker-status" role="status"></p>
         </div>
       </div>
       <div class="spread music-footer">

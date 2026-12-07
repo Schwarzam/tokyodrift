@@ -32,6 +32,8 @@ gps = Gps()
 bluetooth = Bluetooth()
 wifi = Wifi()
 lookups = {"search": -100, "route": -100}
+demo_volume = {"level": 40, "muted": False}
+volume_lock = asyncio.Lock()
 
 
 @asynccontextmanager
@@ -108,6 +110,51 @@ class PairAnswer(BaseModel):
 
 class MediaAction(BaseModel):
     action: Literal["Play", "Pause", "Next", "Previous"]
+
+
+class SpeakerVolume(BaseModel):
+    level: int = Field(ge=0, le=100, strict=True)
+
+
+class SpeakerMute(BaseModel):
+    muted: bool = Field(strict=True)
+
+
+async def speaker_volume(change=None):
+    async with volume_lock:
+        if demo:
+            if change:
+                demo_volume.update(change)
+            return demo_volume.copy()
+        try:
+            async with asyncio.timeout(8):
+                reader, writer = await asyncio.open_unix_connection("/run/telinha-cog-volume.sock")
+                try:
+                    writer.write(json.dumps(change or {}).encode() + b"\n")
+                    await writer.drain()
+                    state = json.loads(await reader.readline())
+                finally:
+                    writer.close()
+        except (OSError, TimeoutError, ValueError) as exc:
+            raise HardwareError("Speaker volume is unavailable.") from exc
+        if "error" in state:
+            raise HardwareError(state["error"])
+        return state
+
+
+@app.get("/api/speaker-volume")
+async def get_speaker_volume():
+    return await speaker_volume()
+
+
+@app.post("/api/speaker-volume", dependencies=write)
+async def set_speaker_volume(form: SpeakerVolume):
+    return await speaker_volume({"level": form.level})
+
+
+@app.post("/api/speaker-volume/mute", dependencies=write)
+async def set_speaker_mute(form: SpeakerMute):
+    return await speaker_volume({"muted": form.muted})
 
 
 class AddressSearch(BaseModel):
@@ -237,14 +284,16 @@ async def bluetooth_state():
     if demo:
         return {**bluetooth.state(), "powered": True, "audioSink": True,
                 "connection": {"name": "Demo phone", "title": "Spotify", "artist": "",
-                               "playback": "paused", "streaming": False, "mediaControls": True,
+                               "playback": "paused", "audioConnected": True,
+                               "streaming": False, "mediaControls": True,
                                "positionMs": 62000, "durationMs": 208000}}
     return await bluetooth.live_state()
 
 
 @app.get("/api/bluetooth/devices")
 async def bluetooth_devices():
-    return [{"name": "Demo phone", "address": "02:00:00:00:00:01", "connected": True}] if demo else await bluetooth.devices()
+    return [{"name": "Demo phone", "address": "02:00:00:00:00:01",
+             "connected": True, "audioConnected": True}] if demo else await bluetooth.devices()
 
 
 @app.post("/api/bluetooth/pair", dependencies=write)
@@ -263,9 +312,7 @@ async def bluetooth_answer(form: PairAnswer):
 
 @app.post("/api/bluetooth/connect", dependencies=write)
 async def bluetooth_connect(form: BluetoothAddress):
-    if not demo:
-        await bluetooth.reconnect(form.address)
-    return {"status": "Demo connection" if demo else "Connected"}
+    return {"status": "Demo connection" if demo else await bluetooth.reconnect(form.address)}
 
 
 @app.post("/api/bluetooth/media", dependencies=write)

@@ -21,3 +21,4 @@ runuser -u "$audio_user" -- env XDG_RUNTIME_DIR="$audio_runtime" \
 runuser -u "$audio_user" -- env XDG_RUNTIME_DIR="$audio_runtime" \
     DBUS_SESSION_BUS_ADDRESS="unix:path=$audio_runtime/bus" \
     systemctl --user restart wireplumber.service
+sh enable-volume.sh "$audio_user"
