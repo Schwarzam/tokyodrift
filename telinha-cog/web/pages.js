@@ -3,62 +3,86 @@ import htm from "/vendor/htm/htm.module.js";
 
 export const html = htm.bind(h);
 
+function Gauge({ field, label, unit, lead = false }) {
+  return html`<article class=${lead ? "lead gauge" : "gauge"}>
+    <label>${label}</label>
+    <div class="gauge-value"><strong id=${field}>—</strong> <small>${unit}</small></div>
+    <div class="gauge-track" aria-hidden="true"><span id=${field + "-fill"} style="transform: scaleX(0)"></span></div>
+  </article>`;
+}
+
 export function DashPage({ hidden }) {
   return html`<section id="dash" class="screen" hidden=${hidden}>
       <header><h1>Dash</h1><p id="dash-status" class="status">Connecting</p></header>
       <div class="dials">
-        <article class="lead"><label>Speed</label><strong id="speed">—</strong><small>km/h</small></article>
-        <article class="lead"><label>Engine speed</label><strong id="rpm">—</strong><small>rpm</small></article>
+        <${Gauge} lead=${true} field="speed" label="Speed" unit="km/h" />
+        <${Gauge} lead=${true} field="rpm" label="Engine speed" unit="rpm" />
       </div>
       <div class="secondary">
-        <article><label>Coolant</label><div><strong id="coolant">—</strong> <small>°C</small></div></article>
-        <article><label>Throttle</label><div><strong id="throttle">—</strong> <small>%</small></div></article>
-        <article><label>Fuel</label><div><strong id="fuel">—</strong> <small>%</small></div></article>
+        <${Gauge} field="coolant" label="Coolant" unit="°C" />
+        <${Gauge} field="throttle" label="Throttle" unit="%" />
+        <${Gauge} field="fuel" label="Fuel" unit="%" />
       </div>
   </section>`;
 }
 
 export function MapsPage({ hidden }) {
   return html`<section id="map" class="screen map-screen" hidden=${hidden}>
-      <div class="map-toolbar">
-        <button id="open-route" class="primary">Plan route</button>
-        <button id="locate">Locate me</button>
-        <button id="map-provider" hidden>Google Maps</button>
-        <button id="google-search" hidden>Find a place</button>
-        <button id="google-route" hidden>Show route</button>
-        <button id="navigate" class="primary" hidden>Start navigation</button>
-        <p id="gps-status" class="status" role="status"></p>
-      </div>
-      <div id="navigation-banner" class="panel" role="status" hidden>
-        <span id="navigation-distance"></span>
-        <span id="navigation-instruction"></span>
-      </div>
       <div class="map-layout" id="street-map-layout">
         <div class="map-viewport">
           <div id="basemap" aria-label="Street map"></div>
-          <small class="map-credits">© OpenStreetMap contributors</small>
-        </div>
+          <div id="navigation-banner" class="panel" hidden>
+            <div class="navigation-message" role="status">
+              <span id="navigation-distance"></span>
+              <span id="navigation-instruction"></span>
+            </div>
+            <button id="end-navigation" hidden>End</button>
+          </div>
+          <button id="open-route" class="map-action primary" aria-label="Search address" title="Search address"><span class="search-icon" aria-hidden="true"></span></button>
+          <button id="locate" class="map-action" aria-label="Locate me" title="Locate me"><span class="locate-icon" aria-hidden="true"></span></button>
+          <details id="map-menu">
+            <summary class="map-action" aria-label="Map options" title="Map options">···</summary>
+            <div class="panel map-menu-panel">
+              <button id="home-destination">Set Home</button>
+              <button id="open-places">Saved places</button>
+              <button id="traffic-toggle" aria-pressed="false" hidden>Traffic</button>
+              <button id="route-details" hidden>Route details</button>
+              <p id="gps-status" class="status" role="status"></p>
+            </div>
+          </details>
+          <div id="traffic-status" class="map-chip" role="status" hidden></div>
+          <small class="map-credits">© OpenStreetMap contributors<span id="traffic-credit" hidden> · Traffic © HERE</span></small>
         <aside id="route-panel" class="panel" hidden>
           <div class="spread"><h2>Route</h2><button id="route-close" aria-label="Close route panel">×</button></div>
-          <div class="row">
-            <button id="pick-start">Start</button><button id="pick-end">Destination</button>
-          </div>
-          <button id="find-address">Search address</button>
-          <div class="row">
-            <button id="from-gps">Use GPS</button><button id="calculate" class="primary">Calculate</button>
-          </div>
-          <p id="route-status" role="status">Choose a destination. Set a start to preview a different route.</p>
-          <div id="guidance" hidden>
-            <p id="instruction" role="status"></p>
+          <p id="route-status" role="status">Choose a destination.</p>
+          <button id="navigate" class="primary" hidden>Start navigation</button>
+          <button id="save-destination" hidden>Save destination</button>
+          <details class="route-options">
+            <summary>Route options</summary>
             <div class="row">
-              <button id="prev-step" aria-label="Previous instruction">‹</button>
-              <button id="next-step" aria-label="Next instruction">›</button>
+              <button id="pick-start">Pick start</button><button id="pick-end">Pick destination</button>
             </div>
-          </div>
-          <button id="demo-route" class="subtle">Example route</button>
+            <div class="row">
+              <button id="from-gps">Use GPS</button><button id="calculate">Preview route</button>
+            </div>
+            <div id="guidance" hidden>
+              <p id="instruction" role="status"></p>
+              <div class="row">
+                <button id="prev-step" aria-label="Previous instruction">‹</button>
+                <button id="next-step" aria-label="Next instruction">›</button>
+              </div>
+            </div>
+            <button id="demo-route" class="subtle">Example route</button>
+          </details>
         </aside>
+        </div>
       </div>
-      <div id="google-layout" hidden></div>
+      <dialog id="saved-places">
+        <div class="spread"><h2>Saved places</h2><button id="places-close" aria-label="Close saved places">×</button></div>
+        <p id="places-status" role="status"></p>
+        <div id="places-list" class="device-list"></div>
+        <button id="change-home" hidden>Change Home</button>
+      </dialog>
   </section>`;
 }
 
@@ -66,7 +90,10 @@ export function MusicPage({ hidden }) {
   return html`<section id="music" class="screen" hidden=${hidden}>
       <header><h1>Music</h1><p class="status" id="music-connection" role="status">Checking Bluetooth…</p></header>
       <div class="now-playing panel">
-        <div class="record" aria-hidden="true"><span></span></div>
+        <div class="record" aria-hidden="true">
+          <span class="record-orbit"></span>
+          <div class="playback-bars">${Array.from({length: 7}, (_, index) => html`<i key=${index}></i>`)}</div>
+        </div>
         <div class="track">
           <p id="playback-state" class="playback-state" role="status">Checking audio…</p>
           <h2 id="track-title">Spotify</h2>
@@ -135,9 +162,9 @@ export function EntryDialog() {
         <input id="entry-text" aria-label="Address or password" autocomplete="off" autocapitalize="off" spellcheck="false" required />
         <button class="primary" id="entry-submit" type="submit">Search</button>
       </div>
-      <div class="simple-keyboard" aria-label="Touch keyboard"></div>
     </form>
     <p id="entry-status" role="status"></p>
-    <div id="results" class="device-list"></div>
+    <div id="results" class="device-list" aria-label="Address suggestions"></div>
+    <div class="simple-keyboard" aria-label="Touch keyboard"></div>
   </dialog>`;
 }

@@ -6,7 +6,7 @@ A separate center touchscreen prototype for the Raspberry Pi 4B. Cog runs the lo
 - **Leaflet** supplies touch pan, pinch-to-zoom, tile reuse, and route overlays.
 - **simple-keyboard** supplies the touchscreen keyboard for Wi-Fi passwords and address search. Both frontend libraries are served locally from pinned npm packages.
 - **FastAPI** serves the UI and exposes a loopback-only API. It reuses the original BlueZ agent, NetworkManager helper, and Speeduino telemetry sources without importing Qt. BlueZ handles phone discoverability, passkey confirmation, and AVRCP media commands. Playback stays on the phone. Phone and Music display the same live BlueZ connection. Music distinguishes a connected phone from active audio and shows the title, playback state, elapsed time, and duration when the phone exposes them over AVRCP.
-- The map uses OpenStreetMap tiles, Photon address search, and Valhalla routing. For on-screen turn-by-turn guidance, choose a destination in **Maps → Plan route**, then tap **Start navigation**. Telinha starts at the current GPS fix, tilts the street map into a north-up 2.5D view, shows the distance to the next turn, and requests a new route if you go off course. **End navigation** stops guidance. Voice instructions and live traffic are outside the current feature set. An optional Google Maps Embed view is available separately from the Leaflet map.
+- The map uses OpenStreetMap tiles, Photon address search, and Valhalla routing. For on-screen turn-by-turn guidance, choose a destination in **Maps**, then tap **Start navigation**. Telinha starts at the current GPS fix, centers the current position in a north-up 2.5D view, shows the distance to the next turn, and requests a new route if you go off course. **End** stops guidance.
 - With no internet, the dashboard, local keyboard, Bluetooth, Wi-Fi controls, GPS, and shared dash feed still work. A raster MBTiles pack adds offline map coverage. Route calculation and address search use online services.
 
 ## Prepare
@@ -58,13 +58,11 @@ The API and kiosk use separate systemd units. Check them with `journalctl -u tel
 
 Open **Wi-Fi** to see the current network and each local IPv4 address with its interface. The page refreshes automatically. **Scan networks** lists other access points. For SSH from another computer, use the address on the network shared by that computer and the Pi.
 
-## Optional Google Maps view
+## Maps
 
-Cog can show the [official Maps Embed API](https://developers.google.com/maps/documentation/embed/embedding-map) in the Maps tab. Enable **Maps Embed API** on a billing-enabled Google Cloud project, and set `TELINHA_GOOGLE_EMBED_KEY` in `/etc/default/telinha-cog`. Use a browser key restricted to the Embed API and the kiosk's origin, normally `http://127.0.0.1:8765/*`. The browser sends this key to Google. The old Map Tiles API credentials do not enable the Embed API on their own.
+Use the magnifying glass at the lower left to search, or tap the map to choose a destination directly. Choose **Save destination** to give the selected point a name, then use **Saved places** to select it on a later trip. **Home** has a shortcut. The installed API stores places in `/var/lib/telinha-cog/places.sqlite3` and imports the previous browser-saved Home when that browser opens Maps.
 
-After restarting the API and kiosk, open **Maps → Google Maps**. Use **Find a place** to search Google or **Show route** to request Google directions between points previously selected on the street map. Use **Street map** to return to the Leaflet view. The embedded view stays inside the kiosk. **Start navigation** switches to the street map and routes from the current GPS fix to the selected destination.
-
-Google's terms depend on the billing region and agreement. Check the [embedded vehicle restrictions](https://cloud.google.com/maps-platform/terms) before enabling this in the vehicle.
+Set `TELINHA_HERE_API_KEY` in `/etc/default/telinha-cog` with an API key for a HERE app entitled to the [Traffic Raster Tile API v3](https://docs.here.com/traffic-api/docs/here-traffic-raster-tile-introduction). Restart `telinha-cog-api.service` and reload the dashboard. Open map options and tap **Traffic** and zoom to city or street level to see live flow on covered roads. The Pi keeps the key on the server. Traffic requires internet access. Route calculation continues to use Valhalla.
 
 ## Bluetooth audio through the Pi
 

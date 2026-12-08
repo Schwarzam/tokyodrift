@@ -1,3 +1,4 @@
+import { animate, createAnimatable, stagger } from "/vendor/animejs/anime.esm.min.js";
 import { mountDashboard } from "./shell.js";
 
 const byId = id => document.getElementById(id);
@@ -7,6 +8,74 @@ const text = (id, value) => {
   if (element.textContent !== next) element.textContent = next;
 };
 const bind = (id, action) => byId(id).addEventListener("click", action);
+const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
+const reveals = new WeakMap();
+const presses = new WeakMap();
+
+function reveal(element, offset = 0, delay = 0, opacity = 0.55) {
+  reveals.get(element)?.revert();
+  if (reducedMotion.matches) return;
+  reveals.set(element, animate(element, {
+    opacity: [opacity, 1],
+    ...(offset && {translateY: [offset, 0]}),
+    delay,
+    duration: 240,
+    ease: "outCubic",
+    onComplete: () => {
+      element.style.removeProperty("opacity");
+      if (offset) element.style.removeProperty("transform");
+      reveals.delete(element);
+    }
+  }));
+}
+
+const pageTargets = {
+  dash: "header, .dials article, .secondary",
+  music: "header, .now-playing, .music-footer",
+  phone: "header, .controls",
+  wifi: "header, .network-overview article, #scan"
+};
+
+function revealPage(id) {
+  const icon = document.querySelector(`[data-screen="${id}"] span`);
+  reveal(icon, 4);
+  const page = byId(id);
+  if (id === "map") {
+    if (!page.classList.contains("is-navigating")) {
+      reveal(byId("open-route"), 7);
+      reveal(byId("locate"), 7, 25);
+      reveal(page.querySelector("#map-menu summary"), -7, 50);
+    }
+    return;
+  }
+  revealGroup(Array.from(page.querySelectorAll(pageTargets[id])), 13);
+}
+
+function revealGroup(elements, offset) {
+  const delay = stagger(42);
+  elements.forEach((element, index) => reveal(element, offset, delay(element, index, elements)));
+}
+
+function revealRows(id) {
+  revealGroup(Array.from(byId(id).children).slice(0, 5), 9);
+}
+
+document.addEventListener("click", event => {
+  const control = event.target.closest("button, summary");
+  if (!control || control.disabled || reducedMotion.matches || !control.getClientRects().length) return;
+  presses.get(control)?.revert();
+  control.style.setProperty("--tap-scale", "1");
+  presses.set(control, animate(control, {
+    "--tap-scale": [
+      {to: 0.92, duration: 65, ease: "outQuad"},
+      {to: 1, duration: 180, ease: "outBack"}
+    ],
+    onComplete: () => {
+      control.style.removeProperty("--tap-scale");
+      presses.delete(control);
+    }
+  }));
+}, {capture: true});
 
 async function api(path, data) {
   const response = await fetch("/api" + path, data === undefined ? {} : {
@@ -37,20 +106,38 @@ let mapStart = [20, 0, 2];
 
 mountDashboard(next => {
   screen = next;
+  syncMusicMotion();
   if (screen === "map") showMap();
+  revealPage(screen);
   if (screen === "phone") refreshDevices();
   if (screen === "wifi") refreshNetwork();
   if (screen === "dash") connectDash();
   else stopDash();
   poll();
 });
+revealPage(screen);
 
 let dashSocket, retryDash, renderHandle, heartbeat, pendingFrame;
+const instruments = Object.entries({
+  speed: [0, 240], rpm: [0, 8000], coolant: [40, 135], throttle: [0, 100], fuel: [0, 100]
+}).map(([field, [min, max]]) => ({
+  field, min, max, fraction: 0,
+  meter: createAnimatable(byId(`${field}-fill`), {scaleX: 160, ease: "outQuad"})
+}));
 
 function renderDash(frame) {
   const reading = frame?.reading;
-  for (const field of ["speed", "rpm", "coolant", "throttle", "fuel"])
-    text(field, reading?.[field] ?? "—");
+  for (const instrument of instruments) {
+    const {field, min, max, meter} = instrument;
+    const value = reading?.[field];
+    text(field, value ?? "—");
+    const available = Number.isFinite(value);
+    const fraction = available ? Math.max(0, Math.min(1, (value - min) / (max - min))) : 0;
+    if (fraction !== instrument.fraction) {
+      instrument.fraction = fraction;
+      meter.scaleX(fraction, available && !reducedMotion.matches ? 160 : 0);
+    }
+  }
   text("dash-status", !frame ? "Connecting" : !reading ? "Dash data unavailable"
     : frame.simulation ? "Simulation" : "Live dash data");
 }
@@ -101,24 +188,31 @@ function connectDash() {
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) stopDash();
   else connectDash();
+  syncMusicMotion();
 });
 
 const entry = byId("entry");
 const entryText = byId("entry-text");
-let entryAction;
+let entryAction, entryInput;
 let keyboard;
 
-function showKeyboard(title, mode, action) {
+function showKeyboard(title, mode, action, onInput) {
+  entry.classList.toggle("has-suggestions", Boolean(onInput));
   text("entry-title", title);
-  text("entry-submit", mode === "password" ? "Connect" : "Search");
+  text("entry-submit", mode === "password" ? "Connect" : mode === "name" ? "Save" : "Search");
   text("entry-status", "");
   byId("results").replaceChildren();
-  byId("address-kind").hidden = mode === "password";
+  byId("address-kind").hidden = mode !== "address";
   entryText.type = mode === "password" ? "password" : "text";
-  entryText.maxLength = mode === "password" ? 128 : 160;
+  const label = {password: "Wi-Fi password", name: "Place name", address: "Street or address"}[mode];
+  entryText.setAttribute("aria-label", label);
+  entryText.placeholder = mode === "password" ? "" : label;
+  entryText.maxLength = {password: 128, name: 64, address: 160}[mode];
   entryText.value = "";
   entryAction = action;
+  entryInput = onInput;
   entry.showModal();
+  reveal(entry, 0, 0, 0.72);
   if (!keyboard) {
     const Keyboard = window.SimpleKeyboard.default;
     keyboard = new Keyboard({
@@ -139,9 +233,15 @@ function showKeyboard(title, mode, action) {
           keyboard.setOptions({layoutName: keyboard.options.layoutName === target ? "default" : target});
         }
       },
-      onChange: value => { entryText.value = value.slice(0, entryText.maxLength); }
+      onChange: value => {
+        entryText.value = value.slice(0, entryText.maxLength);
+        entryInput?.(entryText.value);
+      }
     });
-    entryText.addEventListener("input", () => keyboard.setInput(entryText.value));
+    entryText.addEventListener("input", () => {
+      keyboard.setInput(entryText.value);
+      entryInput?.(entryText.value);
+    });
     entryText.addEventListener("selectionchange", () =>
       keyboard.setCaretPosition(entryText.selectionStart, entryText.selectionEnd));
   }
@@ -152,6 +252,8 @@ function showKeyboard(title, mode, action) {
 
 bind("entry-close", () => entry.close());
 entry.addEventListener("close", () => {
+  if (entry.open) return;
+  entryInput = undefined;
   entryText.value = "";
   keyboard?.clearInput();
 });
@@ -220,6 +322,7 @@ async function scanWifi() {
         else showKeyboard(`Join ${network.ssid}`, "password", connect);
       }, network.active || network.mode === "unsupported");
     }));
+    if (screen === "wifi") revealRows("networks");
     text("wifi-status", found.length ? "Select a network" : "No networks found");
   } catch (error) { text("wifi-status", error.message); }
   finally { byId("scan").disabled = false; }
@@ -227,6 +330,37 @@ async function scanWifi() {
 bind("scan", scanWifi);
 
 let timeline = null;
+const record = document.querySelector("#music .record");
+let musicMotion = [];
+
+function syncMusicMotion() {
+  const playing = screen === "music" && !document.hidden && Boolean(timeline?.playing);
+  record.dataset.playing = String(playing);
+  if (!playing || reducedMotion.matches) {
+    for (const animation of musicMotion) animation.pause();
+    return;
+  }
+  if (!musicMotion.length) {
+    musicMotion = [
+      animate(record.querySelector(".record-orbit"), {
+        rotate: [0, 360], duration: 6200, ease: "linear", loop: true
+      }),
+      animate(record.querySelectorAll(".playback-bars i"), {
+        scaleY: [0.26, 1], duration: (_, i) => 390 + (i % 3) * 115,
+        delay: stagger(80, {from: "center"}), ease: "inOutSine", loop: true, alternate: true
+      })
+    ];
+  } else {
+    for (const animation of musicMotion) animation.resume();
+  }
+}
+
+reducedMotion.addEventListener("change", () => {
+  syncMusicMotion();
+  if (reducedMotion.matches) {
+    for (const {meter, fraction} of instruments) meter.scaleX(fraction, 0);
+  }
+});
 
 function songTime(milliseconds) {
   if (!Number.isFinite(milliseconds)) return "—:—";
@@ -258,7 +392,7 @@ function updateTimeline(connection) {
   } else {
     const position = connection.positionMs;
     const duration = connection.durationMs > 0 ? connection.durationMs : null;
-    const playing = connection.playback === "playing";
+    const playing = connection.playback === "playing" || (!connection.playback && connection.streaming);
     const track = JSON.stringify([connection.name, connection.title, connection.artist, duration]);
     if (timeline?.track !== track || timeline?.position !== position || timeline?.playing !== playing)
       timeline = {track, position, duration, playing, received: performance.now()};
@@ -268,8 +402,10 @@ function updateTimeline(connection) {
   text("playback-state", !connection ? "No audio source"
     : labels[connection.playback] ?? (connection.streaming ? "Audio active" : "Waiting for playback"));
   paintTimeline();
+  syncMusicMotion();
 }
 
+let musicTrack;
 function showConnection(state) {
   const connection = state.connection;
   const label = !state.powered ? "Bluetooth off"
@@ -288,6 +424,12 @@ function showConnection(state) {
     detail = "Open Spotify on your phone and select the Pi as its audio output.";
   else if (connection) detail = connection.streaming ? "Playing through Telinha" : "Ready for phone playback";
   text("track-detail", detail);
+  const track = connection ? JSON.stringify([connection.title, connection.artist]) : null;
+  if (track && track !== musicTrack && screen === "music") {
+    reveal(byId("track-title"), 9);
+    reveal(record, 0, 0, 0.58);
+  }
+  musicTrack = track;
   updateTimeline(connection);
   document.querySelectorAll("[data-media]").forEach(button => { button.disabled = !connection; });
 }
@@ -299,7 +441,10 @@ async function phoneState() {
     const state = await api("/bluetooth");
     showConnection(state);
     if (!phoneStatusOverride) text("phone-status", state.status);
-    byId("pair-confirm").hidden = !state.confirmation;
+    const confirmation = byId("pair-confirm");
+    const showConfirmation = Boolean(state.confirmation) && confirmation.hidden;
+    confirmation.hidden = !state.confirmation;
+    if (showConfirmation && screen === "phone") reveal(confirmation, 5);
     text("accept", state.confirmation && state.confirmation !== "pairing" ? `Confirm ${state.confirmation}` : "Confirm");
     text("pair", state.visible ? "Stop pairing" : "Pair phone");
     byId("pair").disabled = state.busy && !state.visible;
@@ -328,6 +473,7 @@ async function refreshDevices() {
       phoneState();
       if (screen === "phone") refreshDevices();
     })));
+    if (screen === "phone") revealRows("devices");
   } catch (error) { text("phone-status", error.message); }
 }
 bind("paired", () => { phoneStatusOverride = null; refreshDevices(); });
@@ -418,87 +564,102 @@ document.querySelectorAll("[data-media]").forEach(button => button.addEventListe
   } catch (error) { text("media-status", error.message); }
 }));
 
-let googleMode = false;
-let googleRequest = 0;
-
-api("/health").then(data => {
-  mapStart = data.mapStart;
-  byId("map-provider").hidden = !data.googleEmbed;
-}).catch(() => {});
-
-async function googleMap(options) {
-  const request = ++googleRequest;
-  const response = await api("/map/google", options);
-  if (!googleMode || request !== googleRequest) return;
-  const frame = document.createElement("iframe");
-  frame.title = "Google Maps";
-  frame.setAttribute("sandbox", "allow-scripts allow-same-origin");
-  frame.referrerPolicy = "strict-origin-when-cross-origin";
-  frame.src = response.url;
-  byId("google-layout").replaceChildren(frame);
-}
-
-function setMapProvider(google) {
-  if (google) stopNavigation();
-  googleMode = google;
-  ++googleRequest;
-  byId("street-map-layout").hidden = google;
-  byId("google-layout").hidden = !google;
-  byId("open-route").hidden = google;
-  byId("locate").hidden = google;
-  byId("google-search").hidden = !google;
-  byId("google-route").hidden = !google || !stops.end || !(stops.start || gps);
-  text("map-provider", google ? "Street map" : "Google Maps");
-  if (google) {
-    googleMap({mode: "view"}).catch(error => text("gps-status", error.message));
-  } else {
-    byId("google-layout").replaceChildren();
-    showMap();
-  }
-}
-
-bind("map-provider", () => setMapProvider(!googleMode));
-bind("google-route", () => {
-  googleMap({mode: "directions", origin: stops.start || gps, destination: stops.end})
-    .catch(error => text("gps-status", error.message));
-});
-bind("google-search", () => {
-  showKeyboard("Find a place on Google Maps", "address", async query => {
-    await googleMap({mode: "place", query});
-    entry.close();
-  });
-  byId("address-kind").hidden = true;
-});
-
 let map, positionMarker, routeLine, route, gps = null;
+let hereTraffic = false, trafficEnabled = false, trafficLayer, trafficRefresh = 0;
 let picking = null, locatePending = false, step = 0, progress = 0;
 let navigation = null;
+let destinationLabel = "";
 const stops = {start: null, end: null};
 const pins = {start: null, end: null};
 let routeRevision = 0;
 
+api("/health").then(data => {
+  mapStart = data.mapStart;
+  hereTraffic = data.hereTraffic;
+  updateTraffic();
+}).catch(() => {});
+
 function showMap() {
-  if (googleMode) return;
   if (!map) {
     const [lat, lon, zoom] = mapStart;
     map = L.map("basemap", {zoomControl: false, attributionControl: false}).setView([lat, lon], zoom);
-    L.control.zoom({position: "topright"}).addTo(map);
     L.tileLayer("/tiles/{z}/{x}/{y}.png", {
       maxZoom: 19, keepBuffer: 3, updateWhenIdle: true, updateWhenZooming: false
     }).addTo(map);
+    map.on("zoomend", updateTraffic);
     map.on("click", event => {
-      if (picking) select(picking, [event.latlng.lat, event.latlng.lng]);
+      const point = [event.latlng.lat, event.latlng.lng];
+      if (picking) select(picking, point);
+      else if (!navigation) {
+        const choose = item("Set destination here", () => {
+          map.closePopup();
+          openRoute(true);
+          select("end", point);
+          map.panInside(point, {padding: [36, 36]});
+        });
+        L.popup().setLatLng(event.latlng).setContent(choose).openOn(map);
+      }
     });
+    refreshPlaces().catch(error => text("places-status", error.message));
   }
+  updateTraffic();
   requestAnimationFrame(() => map.invalidateSize());
 }
 
-function openRoute(open) {
-  byId("route-panel").hidden = !open;
-  picking = null;
-  requestAnimationFrame(() => map.invalidateSize());
+function updateTraffic() {
+  byId("traffic-toggle").hidden = !hereTraffic;
+  byId("traffic-toggle").setAttribute("aria-pressed", String(trafficEnabled));
+  const show = trafficEnabled && map;
+  byId("traffic-status").hidden = !show;
+  byId("traffic-credit").hidden = !show;
+  if (!show) {
+    if (trafficLayer) map.removeLayer(trafficLayer);
+    return;
+  }
+  if (map.getZoom() < 8) text("traffic-status", "Zoom in for traffic");
+  if (!trafficLayer) {
+    const traffic = L.tileLayer("/traffic/{z}/{x}/{y}.png", {
+      minZoom: 8, maxZoom: 19, zIndex: 2, keepBuffer: 1, updateWhenIdle: true,
+      updateWhenZooming: false
+    });
+    let loaded = false;
+    traffic.on("loading", () => {
+      loaded = false;
+      text("traffic-status", "Loading HERE traffic…");
+    });
+    traffic.on("tileload", () => { loaded = true; });
+    traffic.on("load", () => {
+      if (map.getZoom() >= 8) text("traffic-status", loaded ? "HERE traffic" : "HERE traffic unavailable");
+    });
+    trafficLayer = traffic;
+  }
+  if (!map.hasLayer(trafficLayer)) {
+    trafficLayer.addTo(map);
+    trafficRefresh = performance.now() + 120000;
+  }
 }
-bind("open-route", () => openRoute(byId("route-panel").hidden));
+
+bind("traffic-toggle", () => {
+  trafficEnabled = !trafficEnabled;
+  updateTraffic();
+});
+
+function openRoute(open) {
+  const panel = byId("route-panel");
+  const opening = open && panel.hidden;
+  panel.hidden = !open;
+  if (opening) reveal(panel, 6);
+  picking = null;
+}
+const mapMenu = byId("map-menu");
+mapMenu.addEventListener("toggle", () => {
+  if (mapMenu.open) reveal(mapMenu.querySelector(".map-menu-panel"), -6);
+});
+mapMenu.addEventListener("click", event => {
+  if (event.target.closest("button")) mapMenu.open = false;
+});
+bind("open-route", () => addressKeyboard());
+bind("route-details", () => openRoute(byId("route-panel").hidden));
 bind("route-close", () => openRoute(false));
 bind("locate", () => {
   locatePending = true;
@@ -510,17 +671,143 @@ for (const [id, endpoint] of [["pick-start", "start"], ["pick-end", "end"]]) {
     text("route-status", `Tap the map to set the ${endpoint === "start" ? "start" : "destination"}.`);
   });
 }
-bind("find-address", () => {
-  showKeyboard("Search address", "address", async query => {
-    const results = byId("results");
-    text("entry-status", "Searching…");
-    const matches = await api("/map/search", {query});
-    text("entry-status", matches.length ? "Select a result" : "No addresses found");
-    results.replaceChildren(...matches.map(match => item(match.label, () => {
-      select(byId("address-kind").value, match.point);
-      entry.close();
-      map.setView(match.point, 15);
+const homeKey = "telinha.home";
+let home, placeRevision = 0;
+
+function updateHome() {
+  text("home-destination", home ? "Home" : "Set Home");
+  byId("change-home").hidden = !home;
+}
+updateHome();
+
+async function storePlace(name, label, point) {
+  const place = await api("/map/places", {name, label, point});
+  if (place.name === "Home") {
+    home = place;
+    ++placeRevision;
+    updateHome();
+  }
+  return place;
+}
+
+async function refreshPlaces() {
+  const revision = placeRevision;
+  const places = await api("/map/places");
+  if (revision !== placeRevision) return places;
+  home = places.find(place => place.name === "Home");
+  updateHome();
+  let previousHome;
+  try { previousHome = JSON.parse(localStorage.getItem(homeKey)); } catch {}
+  if (!home && typeof previousHome?.label === "string" && Array.isArray(previousHome.point)) {
+    places.unshift(await storePlace("Home", previousHome.label, previousHome.point));
+  }
+  if (home) {
+    try { localStorage.removeItem(homeKey); } catch {}
+  }
+  return places;
+}
+
+function usePlace(place) {
+  openRoute(true);
+  select("end", place.point, place.label);
+  map.setView(place.point, 15, {animate: false});
+  text("route-status", `${place.name} · ${place.label}`);
+}
+
+const placesDialog = byId("saved-places");
+bind("places-close", () => placesDialog.close());
+bind("open-places", async () => {
+  placesDialog.showModal();
+  reveal(placesDialog, 6);
+  const list = byId("places-list");
+  list.replaceChildren();
+  text("places-status", "Loading…");
+  try {
+    const places = await refreshPlaces();
+    text("places-status", places.length ? "" : "Choose a destination on the map, then tap Save destination.");
+    list.replaceChildren(...places.map(place => item(`${place.name} · ${place.label}`, () => {
+      placesDialog.close();
+      usePlace(place);
     })));
+  } catch (error) { text("places-status", error.message); }
+});
+
+let lastAddressRequest = -Infinity;
+function addressKeyboard(saveHome = false) {
+  const results = byId("results");
+  let timer, revision = 0;
+  const suggest = (value, delay = 350) => {
+    clearTimeout(timer);
+    const current = ++revision;
+    const query = value.trim();
+    results.replaceChildren();
+    if (query.length < 3) {
+      text("entry-status", "Type at least 3 characters.");
+      return;
+    }
+    text("entry-status", "Finding addresses…");
+    timer = setTimeout(async () => {
+      const active = () => entry.open && entryInput === suggest && revision === current;
+      if (!active()) return;
+      lastAddressRequest = performance.now();
+      try {
+        const matches = await api("/map/search", {query});
+        if (!active()) return;
+        text("entry-status", matches.length ? (saveHome ? "Select an address to save as Home." : "")
+          : "No matching addresses.");
+        results.replaceChildren(...matches.map(match => item(match.label, async () => {
+          if (saveHome) {
+            results.querySelectorAll("button").forEach(button => { button.disabled = true; });
+            try {
+              await storePlace("Home", match.label, match.point);
+            } catch (error) {
+              if (active()) {
+                text("entry-status", error.message);
+                results.querySelectorAll("button").forEach(button => { button.disabled = false; });
+              }
+              return;
+            }
+          }
+          if (!active()) return;
+          openRoute(true);
+          select(saveHome ? "end" : byId("address-kind").value, match.point, match.label);
+          entry.close();
+          map.setView(match.point, 15, {animate: false});
+          if (saveHome) text("route-status", `Home saved · ${match.label}`);
+        })));
+        if (matches.length) reveal(results);
+      } catch (error) {
+        if (!active()) return;
+        if (error.status === 429) suggest(query, 1100);
+        else text("entry-status", error.message);
+      }
+    }, Math.max(delay, lastAddressRequest + 1050 - performance.now()));
+  };
+  showKeyboard(saveHome ? "Set Home" : "Search address", "address", query => suggest(query, 0), suggest);
+  byId("address-kind").hidden = saveHome;
+  suggest("");
+}
+
+bind("change-home", () => {
+  placesDialog.close();
+  addressKeyboard(true);
+});
+bind("home-destination", () => {
+  if (!home) {
+    addressKeyboard(true);
+    return;
+  }
+  usePlace(home);
+});
+bind("save-destination", () => {
+  const point = stops.end;
+  const label = destinationLabel;
+  showKeyboard("Save destination", "name", async input => {
+    const name = input.trim();
+    if (!name) throw new Error("Enter a place name.");
+    const place = await storePlace(name, label, point);
+    entry.close();
+    text("route-status", `${place.name} saved`);
   });
 });
 bind("from-gps", () => {
@@ -528,8 +815,13 @@ bind("from-gps", () => {
   else text("route-status", "Waiting for a GPS fix.");
 });
 
-function select(endpoint, point) {
+function select(endpoint, point, label = point.map(value => value.toFixed(5)).join(", ")) {
   stops[endpoint] = point;
+  if (endpoint === "end") {
+    destinationLabel = label;
+    byId("save-destination").hidden = false;
+    byId("route-details").hidden = false;
+  }
   picking = null;
   routeRevision++;
   byId("calculate").disabled = false;
@@ -544,7 +836,7 @@ function select(endpoint, point) {
     className: endpoint === "start" ? "map-pin" : "map-pin end",
     html: endpoint === "start" ? "A" : "B", iconSize: [24, 24]
   })}).addTo(map);
-  text("route-status", stops.end && (stops.start || gps) ? "Ready to calculate." : "Choose the other point.");
+  text("route-status", stops.end ? destinationLabel : "Choose a destination.");
 }
 
 async function calculate(origin = stops.start || gps, session = null) {
@@ -567,7 +859,11 @@ async function calculate(origin = stops.start || gps, session = null) {
       return meters;
     });
     if (routeLine) map.removeLayer(routeLine);
-    routeLine = L.polyline(route.points, {color: "#177bc5", weight: 6, opacity: .9}).addTo(map);
+    routeLine = L.featureGroup([
+      L.polyline(route.points, {color: "#fff", weight: 10, interactive: false}),
+      L.polyline(route.points, {color: "#1565dc", weight: 6, interactive: false})
+    ]).addTo(map);
+    positionMarker?.bringToFront();
     step = 0;
     progress = 0;
     byId("guidance").hidden = false;
@@ -582,7 +878,11 @@ async function calculate(origin = stops.start || gps, session = null) {
         navigationMessage("Waiting for a GPS fix.");
       }
     } else if (route.points.length > 1) {
-      map.fitBounds(routeLine.getBounds(), {padding: [35, 35]});
+      map.fitBounds(routeLine.getBounds(), {
+        animate: false,
+        paddingTopLeft: [35, 35],
+        paddingBottomRight: [35 + byId("route-panel").offsetWidth, 35]
+      });
     }
   } catch (error) {
     if (revision !== routeRevision) return;
@@ -615,6 +915,7 @@ function navigationMessage(instruction, distance = "") {
 
 function stopNavigation() {
   byId("navigation-banner").hidden = true;
+  byId("end-navigation").hidden = true;
   if (navigation) {
     ++routeRevision;
     navigation = null;
@@ -625,7 +926,6 @@ function stopNavigation() {
     requestAnimationFrame(() => map.invalidateSize());
     byId("calculate").disabled = false;
   }
-  text("navigate", "Start navigation");
 }
 
 function navigateStep(delta) {
@@ -637,13 +937,13 @@ function navigateStep(delta) {
 }
 bind("prev-step", () => navigateStep(-1));
 bind("next-step", () => navigateStep(1));
+bind("end-navigation", stopNavigation);
 bind("navigate", () => {
-  if (navigation) {
-    stopNavigation();
-    return;
-  }
-  if (googleMode) setMapProvider(false);
+  if (navigation || !stops.end) return;
   byId("navigation-banner").hidden = false;
+  byId("end-navigation").hidden = false;
+  mapMenu.open = false;
+  map.closePopup();
   openRoute(false);
   ++routeRevision;
   if (routeLine) map.removeLayer(routeLine);
@@ -655,7 +955,6 @@ bind("navigate", () => {
   map.keyboard.disable();
   map.invalidateSize({pan: false});
   byId("calculate").disabled = true;
-  text("navigate", "End navigation");
   if (gps) {
     positionMap(gps);
     updateStep(gps);
@@ -666,11 +965,8 @@ bind("navigate", () => {
 
 function positionMap(point) {
   if (locatePending || navigation) {
-    const zoom = Math.max(16, map.getZoom());
-    const center = navigation
-      ? map.unproject(map.project(point, zoom).subtract([0, map.getSize().y * .14]), zoom)
-      : point;
-    map.setView(center, zoom, {animate: false});
+    const zoom = navigation ? 17 : Math.max(16, map.getZoom());
+    map.setView(point, zoom, {animate: false});
     locatePending = false;
   }
 }
@@ -729,10 +1025,6 @@ async function gpsState() {
   try {
     const response = await api("/gps");
     gps = response.position;
-    if (googleMode) {
-      byId("google-route").hidden = !stops.end || !(stops.start || gps);
-      return;
-    }
     text("gps-status", response.status);
     if (!gps) {
       if (positionMarker) { map.removeLayer(positionMarker); positionMarker = null; }
@@ -743,7 +1035,8 @@ async function gpsState() {
       return;
     }
     if (!positionMarker) positionMarker = L.circleMarker(gps, {
-      radius: 8, color: "#fff", weight: 2, fillColor: "#168786", fillOpacity: 1
+      radius: 9, color: "#fff", weight: 3, fillColor: "#168786", fillOpacity: 1,
+      className: "gps-position", interactive: false
     }).addTo(map);
     else positionMarker.setLatLng(gps);
     positionMap(gps);
@@ -762,7 +1055,13 @@ async function poll() {
   if (polling) return;
   polling = true;
   try {
-    if (screen === "map") await gpsState();
+    if (screen === "map") {
+      if (trafficEnabled && map.getZoom() >= 8 && performance.now() >= trafficRefresh) {
+        trafficRefresh = performance.now() + 120000;
+        trafficLayer.redraw();
+      }
+      await gpsState();
+    }
     if (screen === "phone") await phoneState();
     if (screen === "music") await Promise.all([phoneState(), refreshSpeakerVolume()]);
   } finally { polling = false; }

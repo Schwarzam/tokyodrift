@@ -13,10 +13,11 @@ test -f node_modules/leaflet/dist/leaflet.js
 test -f node_modules/simple-keyboard/build/index.js
 test -f node_modules/preact/dist/preact.module.js
 test -f node_modules/htm/dist/htm.module.js
+test -f node_modules/animejs/dist/bundles/anime.esm.min.js
 
 target=/opt/telinha-cog
 install -d "$target/backend" "$target/shared" "$target/web" "$target/deploy" \
-    "$target/vendor/leaflet/images" "$target/vendor/simple-keyboard/css" "$target/vendor/preact" "$target/vendor/htm" /etc/sysusers.d /etc/polkit-1/rules.d
+    "$target/vendor/leaflet/images" "$target/vendor/simple-keyboard/css" "$target/vendor/preact" "$target/vendor/htm" "$target/vendor/animejs" /etc/sysusers.d /etc/polkit-1/rules.d
 install -m 0644 backend/*.py "$target/backend/"
 install -m 0644 "$shared/bluetooth_agent.py" "$shared/wifi_backend.py" "$shared/telemetry_sources.py" "$target/shared/"
 install -m 0644 web/* "$target/web/"
@@ -28,6 +29,7 @@ install -m 0644 node_modules/simple-keyboard/LICENSE node_modules/simple-keyboar
 install -m 0644 node_modules/simple-keyboard/build/css/index.css "$target/vendor/simple-keyboard/css/"
 install -m 0644 node_modules/preact/LICENSE node_modules/preact/dist/preact.module.js "$target/vendor/preact/"
 install -m 0644 node_modules/htm/LICENSE node_modules/htm/dist/htm.module.js "$target/vendor/htm/"
+install -m 0644 node_modules/animejs/LICENSE.md node_modules/animejs/dist/bundles/anime.esm.min.js "$target/vendor/animejs/"
 if ! getent passwd telinha >/dev/null; then
     install -m 0644 ../telinha/deploy/telinha.sysusers.conf /etc/sysusers.d/telinha.conf
     systemd-sysusers /etc/sysusers.d/telinha.conf

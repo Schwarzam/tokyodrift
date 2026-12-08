@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "dependencies": {
+    "animejs": "^5.0.0",
     "htm": "3.1.1",
     "leaflet": "1.9.4",
     "preact": "10.28.2",

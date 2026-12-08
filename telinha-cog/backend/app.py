@@ -1,12 +1,13 @@
 import asyncio
 import json
 import os
+import sqlite3
 import sys
-from contextlib import asynccontextmanager, suppress
+from contextlib import asynccontextmanager, closing, suppress
+from pathlib import Path
 from time import monotonic
 from typing import Literal
 from urllib.error import HTTPError
-from urllib.parse import urlencode
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, WebSocket
 from fastapi.responses import JSONResponse, Response
@@ -24,7 +25,6 @@ sys.path.insert(0, str(HELPERS))
 from telemetry_sources import SharedDashTelemetry, SimulatedSpeeduino
 
 demo = os.environ.get("TELINHA_COG_DEMO") == "1"
-google_embed_key = os.environ.get("TELINHA_GOOGLE_EMBED_KEY", "").strip()
 dash_file = os.environ.get("TELINHA_DASH_JSON")
 source = SharedDashTelemetry(dash_file) if dash_file else SimulatedSpeeduino()
 dash = TelemetryStream(source, simulation=dash_file is None)
@@ -69,7 +69,6 @@ async def local_dashboard(request: Request, call_next):
     result.headers["Content-Security-Policy"] = (
         "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; "
         f"connect-src 'self' {socket_scheme}://127.0.0.1:{port} {socket_scheme}://localhost:{port}; "
-        + ("frame-src https://www.google.com; " if google_embed_key else "")
         + "frame-ancestors 'none'; object-src 'none'; base-uri 'none'"
     )
     if not request.url.path.startswith("/tiles/"):
@@ -161,47 +160,22 @@ class AddressSearch(BaseModel):
     query: str = Field(min_length=3, max_length=160)
 
 
+class SavedPlace(BaseModel):
+    name: str = Field(min_length=1, max_length=64)
+    label: str = Field(min_length=1, max_length=500)
+    point: tuple[float, float]
+
+
 class RouteRequest(BaseModel):
     origin: tuple[float, float]
     destination: tuple[float, float]
 
 
-class GoogleEmbedRequest(BaseModel):
-    mode: Literal["view", "place", "directions"]
-    query: str = Field(default="", max_length=160)
-    origin: tuple[float, float] | None = None
-    destination: tuple[float, float] | None = None
-
-
-def map_point(point):
-    if point is None or not (-85 <= point[0] <= 85 and -180 <= point[1] <= 180):
-        raise HTTPException(422, "Choose a valid map point.")
-    return f"{point[0]:.6f},{point[1]:.6f}"
-
-
-@app.post("/api/map/google", dependencies=write)
-def google_embed(form: GoogleEmbedRequest):
-    if not google_embed_key:
-        raise HTTPException(404, "Google Maps Embed is not configured.")
-    params = {"key": google_embed_key}
-    if form.mode == "place":
-        query = form.query.strip()
-        if not query:
-            raise HTTPException(422, "Enter a place or address.")
-        params["q"] = query
-    elif form.mode == "directions":
-        params.update(mode="driving", origin=map_point(form.origin),
-                      destination=map_point(form.destination))
-    else:
-        lat, lon, zoom = maps.start_position()
-        params.update(center=map_point((lat, lon)), zoom=zoom, maptype="roadmap")
-    return {"url": f"https://www.google.com/maps/embed/v1/{form.mode}?{urlencode(params)}"}
-
-
 @app.get("/api/health")
 def health():
     return {"status": "ok", "demo": demo, "offlineMap": bool(maps.PACK),
-            "mapStart": maps.start_position(), "googleEmbed": bool(google_embed_key)}
+            "mapStart": maps.start_position(),
+            "hereTraffic": bool(maps.HERE_KEY)}
 
 
 @app.get("/api/telemetry")
@@ -354,6 +328,43 @@ async def route(form: RouteRequest):
     return await online(maps.route, form.origin, form.destination)
 
 
+def places_db():
+    directory = Path(os.environ.get("STATE_DIRECTORY", Path.home() / ".local/state/telinha-cog"))
+    directory.mkdir(parents=True, exist_ok=True)
+    db = sqlite3.connect(directory / "places.sqlite3")
+    try:
+        db.execute("""CREATE TABLE IF NOT EXISTS places (
+            id TEXT PRIMARY KEY, name TEXT NOT NULL, label TEXT NOT NULL,
+            lat REAL NOT NULL, lon REAL NOT NULL)""")
+    except sqlite3.Error:
+        db.close()
+        raise
+    return db
+
+
+@app.get("/api/map/places")
+def saved_places():
+    with closing(places_db()) as db:
+        return [{"name": name, "label": label, "point": [lat, lon]}
+                for name, label, lat, lon in db.execute(
+                    "SELECT name, label, lat, lon FROM places ORDER BY id != 'home', id")]
+
+
+@app.post("/api/map/places", dependencies=write)
+def save_place(place: SavedPlace):
+    name, label = place.name.strip(), place.label.strip()
+    lat, lon = place.point
+    if not name or not label or not (-85 <= lat <= 85 and -180 <= lon <= 180):
+        raise HTTPException(422, "Enter a place name and valid location.")
+    if name.casefold() == "home":
+        name = "Home"
+    with closing(places_db()) as db, db:
+        db.execute("""INSERT INTO places VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET name=excluded.name, label=excluded.label,
+            lat=excluded.lat, lon=excluded.lon""", (name.casefold(), name, label, lat, lon))
+    return {"name": name, "label": label, "point": [lat, lon]}
+
+
 @app.get("/tiles/{z}/{x}/{y}.png")
 def tile(z: int, x: int, y: int, request: Request):
     if not 0 <= z <= 19 or not (0 <= x < 1 << z and 0 <= y < 1 << z):
@@ -367,7 +378,24 @@ def tile(z: int, x: int, y: int, request: Request):
     return Response(content=body, status_code=status, headers=headers)
 
 
+@app.get("/traffic/{z}/{x}/{y}.png")
+def traffic_tile(z: int, x: int, y: int):
+    headers = {"Cache-Control": "no-store"}
+    if not maps.HERE_KEY or not 8 <= z <= 19 or not (0 <= x < 1 << z and 0 <= y < 1 << z):
+        return Response(status_code=404, headers=headers)
+    try:
+        image = maps.traffic_tile(z, x, y)
+    except OSError as error:
+        if isinstance(error, HTTPError):
+            error.close()
+        return Response(status_code=502, headers=headers)
+    except ValueError:
+        return Response(status_code=502, headers=headers)
+    return Response(content=image, media_type="image/png", headers=headers)
+
+
 for library, local_subdir in {
+    "animejs": "dist/bundles",
     "leaflet": "dist", "simple-keyboard": "build", "preact": "dist", "htm": "dist",
 }.items():
     directory = ROOT / "vendor" / library

@@ -13,6 +13,7 @@ OSM = "https://tile.openstreetmap.org"
 PHOTON = os.environ.get("TELINHA_SEARCH_URL", "https://photon.komoot.io/api/")
 VALHALLA = os.environ.get("TELINHA_ROUTING_URL", "https://valhalla1.openstreetmap.de/route")
 PACK = os.environ.get("TELINHA_MAP_PACK")
+HERE_KEY = os.environ.get("TELINHA_HERE_API_KEY", "").strip()
 
 
 def start_position():
@@ -45,8 +46,9 @@ def search(text):
     for feature in data.get("features", [])[:5]:
         lon, lat = feature["geometry"]["coordinates"]
         props = feature["properties"]
+        street = " ".join(filter(None, (props.get("street"), props.get("housenumber"))))
         label = ", ".join(dict.fromkeys(filter(None, (
-            props.get("name"), props.get("street"), props.get("city"), props.get("state"),
+            props.get("name"), street, props.get("district"), props.get("city"), props.get("state"),
             props.get("country")))))
         if label:
             results.append({"label": label, "point": [lat, lon]})
@@ -90,6 +92,15 @@ def route(origin, destination):
             "minutes": round(trip["summary"]["time"] / 60),
             "steps": [{"text": step["instruction"], "start": step["begin_shape_index"]}
                       for step in leg["maneuvers"]]}
+
+
+def traffic_tile(z, x, y):
+    query = urlencode({"apiKey": HERE_KEY})
+    with request(f"https://traffic.maps.hereapi.com/v3/flow/mc/{z}/{x}/{y}/png?{query}") as response:
+        image = response.read(1024 * 1024 + 1)
+        if not image.startswith(b"\x89PNG\r\n\x1a\n") or len(image) > 1024 * 1024:
+            raise ValueError("Invalid traffic tile")
+        return image
 
 
 def tile(z, x, y, conditional_headers):
