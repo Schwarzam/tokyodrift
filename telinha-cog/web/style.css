@@ -244,3 +244,9 @@ dialog::backdrop { background: #07111ccc; }
 [data-display="dashboard"] .gauge { align-content: space-evenly; }
 [data-display="dashboard"] .lead strong { font-size: min(21vh, 13vw); }
 [data-display="dashboard"] .secondary strong { font-size: min(10vh, 7vw); }
+
+button.mark { min-height: 34px; border: 0; padding: 0; }
+#home { display: grid; grid-template-rows: auto 1fr; gap: 4vh; padding: 6vh 5vw; }
+.shortcuts { display: grid; grid-template-columns: 1fr 1fr; gap: 2vh; }
+.shortcuts button { display: flex; align-items: center; gap: 2vw; padding: 3vw; font-size: 27px; }
+.shortcuts span { color: var(--accent); font-size: 44px; font-weight: 400; }

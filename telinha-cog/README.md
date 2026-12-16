@@ -95,17 +95,23 @@ The existing GPIO NEO‑6M setup stays with `gpsd`. Cog reads position from its 
 
 ## Dual HDMI kiosk
 
-The optional Sway session runs two fullscreen Cog windows against one API.
+The optional Sway session runs a native PyQt6 gauge window and one Cog browser.
+The gauge window caches a 1280×400 background and repaints only changed gauges. It reads
+the local telemetry API up to eight times per second, skips identical frames
+and clears readings on failure. The center browser disables decorative motion
+and caps gauge updates at eight per second. Normal browser previews keep the
+original animation settings when no display parameter is present.
 HDMI-A-1 is the Waveshare dashboard, rotated 270° from 400×1280 to 1280×400.
 HDMI-A-2 is the 1024×600 center panel (forced because EDID can be unavailable). Touch is mapped to the center panel,
-which opens Maps and retains all tabs. Each window has separate browser storage.
-Preview the roles with `/?display=dashboard` and `/?display=center` on the API.
+which opens a local Home screen. Tap the red logo to return Home. Map tiles and GPS polling start when Maps opens. Preview the center at `/?display=center`. The `/?display=dashboard` browser
+preview uses the web gauges. Run `/usr/bin/python3 deploy/dashboard.py`
+in a graphical session with the API running to preview the native version.
 
 After **Prepare**, run from this directory with both displays connected.
 This restarts the kiosk and keeps dual mode enabled on subsequent boots.
 
 ```sh
-sudo apt-get install --no-install-recommends sway seatd
+sudo apt-get install --no-install-recommends sway seatd python3-pyqt6 qt6-wayland
 sudo sh deploy/install.sh --dual
 sudo systemctl restart telinha-cog-api.service telinha-cog.service
 sudo systemctl enable telinha-cog.service
@@ -116,8 +122,14 @@ upside down, change 270 to 90 in `deploy/dual.conf` and reinstall with
 `--dual`. If swapping cables, also swap both connector names in that file
 and set `TELINHA_DASH_OUTPUT=HDMI-A-2` and `TELINHA_CENTER_OUTPUT=HDMI-A-1`
 in `/etc/default/telinha-cog`. Restart the kiosk after changes.
-With one active output at startup the full tabbed UI opens on it.
-Restart the kiosk after connecting or disconnecting a display.
+Each output has its own window. The supervisor waits for stable HDMI changes
+and restarts only the affected client. Cog runs at nice +5. The display service
+has a combined CPU ceiling of 150% (1.5 cores), leaving capacity for the API,
+Wi-Fi and other services. Remove CPUQuota from the dual-display override to
+undo the ceiling. The supervisor logs active outputs, wlan0 link state and CPU
+temperature in millidegrees Celsius on changes and once per minute. Inspect
+with `journalctl -b -u telinha-cog.service -g cpu_millidegrees`. Link state
+alone does not establish internet reachability.
 
 To restore direct DRM mode, remove only the dual-display override and restart.
 

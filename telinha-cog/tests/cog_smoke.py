@@ -36,6 +36,17 @@ function typeOnKeyboard(value) {
   }
 }
 async function run() {
+  if (location.search === '?display=center') {
+    await waitFor(() => find('#home .shortcuts button'));
+    if (find('#basemap .leaflet-pane')) throw new Error('Map started on Home');
+    click('#home .shortcuts button');
+    await waitFor(() => find('#basemap .leaflet-pane'));
+    click('button.mark');
+    await waitFor(() => find('#home'));
+    click('[data-screen="wifi"]');
+    await waitFor(() => !find('#wifi').hidden);
+    return 0;
+  }
   await waitFor(() => find('#speed').textContent !== '—');
   await waitFor(() => parseFloat(find('#rpm-fill').style.transform.split('scaleX(')[1]) > 0);
   let rpm = find('#rpm').textContent, updates = 0;
@@ -277,7 +288,7 @@ def run():
                 raise RuntimeError("FastAPI did not start")
             env = dict(os.environ, XDG_RUNTIME_DIR=temp, XDG_CACHE_HOME=temp, XDG_DATA_HOME=temp)
             cog = subprocess.Popen(["dbus-run-session", "--", "cog", "-P", "headless",
-                                    "--webprocess-failure=exit", URL], env=env,
+                                    "--webprocess-failure=exit", URL + ("?display=center" if "--center" in sys.argv else "")], env=env,
                                    start_new_session=True)
             for _ in range(110):
                 with urlopen(URL + "/smoke-result", timeout=2) as reply:
@@ -285,6 +296,9 @@ def run():
                 if result:
                     if not result.get("ok"):
                         raise RuntimeError(result.get("error"))
+                    if "--center" in sys.argv:
+                        print("Center home, deferred Maps, return home and Wi-Fi passed.")
+                        return
                     print(f"Cog: {result['updates']} visible RPM updates in 1.05 seconds. "
                           "Wi-Fi keyboard, address search, 2.5D navigation, rerouting, media, and volume also passed.")
                     return

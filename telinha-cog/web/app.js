@@ -15,7 +15,7 @@ const presses = new WeakMap();
 
 function reveal(element, offset = 0, delay = 0, opacity = 0.55) {
   reveals.get(element)?.revert();
-  if ((kiosk || reducedMotion.matches)) return;
+  if (kiosk || reducedMotion.matches) return;
   reveals.set(element, animate(element, {
     opacity: [opacity, 1],
     ...(offset && {translateY: [offset, 0]}),
@@ -38,6 +38,7 @@ const pageTargets = {
 };
 
 function revealPage(id) {
+  if (kiosk) return;
   const icon = document.querySelector(`[data-screen="${id}"] span`);
   reveal(icon, 4);
   const page = byId(id);
@@ -103,12 +104,14 @@ function item(label, action, disabled = false) {
 
 const display = new URLSearchParams(location.search).get("display");
 document.documentElement.dataset.display = display || "single";
-let screen = display === "center" ? "map" : "dash";
+let screen = display === "center" ? "home" : "dash";
 let polling = false;
+let nextVolumeRead = 0;
 let mapStart = [20, 0, 2];
 
 mountDashboard(next => {
   screen = next;
+  if (screen === "music") nextVolumeRead = 0;
   syncMusicMotion();
   if (screen === "map") showMap();
   revealPage(screen);
@@ -138,7 +141,7 @@ function renderDash(frame) {
     const fraction = available ? Math.max(0, Math.min(1, (value - min) / (max - min))) : 0;
     if (fraction !== instrument.fraction) {
       instrument.fraction = fraction;
-      meter.scaleX(fraction, available && !(kiosk || reducedMotion.matches) ? 160 : 0);
+      meter.scaleX(fraction, available && !kiosk && !reducedMotion.matches ? 160 : 0);
     }
   }
   text("dash-status", !frame ? "Connecting" : !reading ? "Dash data unavailable"
@@ -340,7 +343,7 @@ let musicMotion = [];
 function syncMusicMotion() {
   const playing = screen === "music" && !document.hidden && Boolean(timeline?.playing);
   record.dataset.playing = String(playing);
-  if (!playing || (kiosk || reducedMotion.matches)) {
+  if (!playing || kiosk || reducedMotion.matches) {
     for (const animation of musicMotion) animation.pause();
     return;
   }
@@ -361,7 +364,7 @@ function syncMusicMotion() {
 
 reducedMotion.addEventListener("change", () => {
   syncMusicMotion();
-  if ((kiosk || reducedMotion.matches)) {
+  if (kiosk || reducedMotion.matches) {
     for (const {meter, fraction} of instruments) meter.scaleX(fraction, 0);
   }
 });
@@ -510,6 +513,9 @@ function showSpeakerVolume(state) {
 
 async function refreshSpeakerVolume() {
   if (speakerSaving || pendingSpeakerLevel !== undefined) return;
+  // Each read starts a systemd volume helper. Writes still update immediately.
+  if (kiosk && performance.now() < nextVolumeRead) return;
+  nextVolumeRead = performance.now() + 5000;
   const revision = speakerRevision;
   try {
     const state = await api("/speaker-volume");
@@ -588,7 +594,7 @@ function showMap() {
     const [lat, lon, zoom] = mapStart;
     map = L.map("basemap", {fadeAnimation: !kiosk, zoomAnimation: !kiosk, zoomControl: false, attributionControl: false}).setView([lat, lon], zoom);
     L.tileLayer("/tiles/{z}/{x}/{y}.png", {
-      maxZoom: 19, keepBuffer: 3, updateWhenIdle: true, updateWhenZooming: false
+      maxZoom: 19, keepBuffer: kiosk ? 1 : 3, updateWhenIdle: true, updateWhenZooming: false
     }).addTo(map);
     map.on("zoomend", updateTraffic);
     map.on("click", event => {
@@ -1056,7 +1062,7 @@ async function gpsState() {
 }
 
 async function poll() {
-  if (polling) return;
+  if (polling || document.hidden || screen === "home") return;
   polling = true;
   try {
     if (screen === "map") {

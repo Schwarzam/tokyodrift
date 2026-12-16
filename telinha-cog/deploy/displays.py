@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import time
 import sys
@@ -29,49 +30,100 @@ def start(role, output):
         command = [sys.executable, str(Path(__file__).with_name("dashboard.py"))]
     else:
         url = os.getenv("TELINHA_UI_URL", "http://127.0.0.1:8765/")
-        command = ["dbus-run-session", "--", "cog", "-P", "wl",
+        command = ["nice", "-n", "5", "dbus-run-session", "--", "cog", "-P", "wl",
                    "--webprocess-failure=exit", url + "?display=" + role]
-    proc = subprocess.Popen(command, env=env)
-    for _ in range(200):
-        if proc.poll() is not None:
-            raise RuntimeError(f"{role} exited during startup")
-        new = set(windows(sway("-t", "get_tree"))) - previous
-        if new:
-            target = f"[pid={new.pop()}]"
-            sway(f"{target} move container to output {output}")
-            sway(f"{target} fullscreen enable")
-            return proc
-        time.sleep(.15)
-    raise TimeoutError(role)
+    proc = subprocess.Popen(command, env=env, start_new_session=True)
+    try:
+        for _ in range(200):
+            if proc.poll() is not None:
+                raise RuntimeError(f"{role} exited during startup")
+            new = set(windows(sway("-t", "get_tree"))) - previous
+            if new:
+                target = f"[pid={new.pop()}]"
+                sway(f"{target} move container to output {output}")
+                sway(f"{target} fullscreen enable")
+                return proc
+            time.sleep(.15)
+        raise TimeoutError(role)
+    except Exception:
+        stop(proc)
+        raise
+
+
+def stop(proc):
+    # Cog starts a private D-Bus session and several WebKit processes.
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+        proc.wait(timeout=2)
+    except subprocess.TimeoutExpired:
+        os.killpg(proc.pid, signal.SIGKILL)
+        proc.wait()
+    except ProcessLookupError:
+        proc.poll()
 
 
 def active_outputs():
     return sorted(o["name"] for o in sway("-t", "get_outputs") if o["active"])
 
 
+def read_status(path):
+    try:
+        return Path(path).read_text().strip()
+    except OSError:
+        return "unknown"
+
+
 def main():
-    outputs = active_outputs()
     dash = os.getenv("TELINHA_DASH_OUTPUT", "HDMI-A-1")
     center = os.getenv("TELINHA_CENTER_OUTPUT", "HDMI-A-2")
-    if len(outputs) == 1:
-        sway(f"input type:touch map_to_output {outputs[0]}")
-        clients = [start("dashboard" if outputs[0] == dash else "single", outputs[0])]
-    elif dash != center and {dash, center} <= set(outputs):
-        sway(f"input type:touch map_to_output {center}")
-        clients = [start("dashboard", dash), start("center", center)]
-    else:
-        raise RuntimeError(f"Check display assignments for {outputs}")
-    while all(client.poll() is None for client in clients):
-        time.sleep(3)
-        if active_outputs() != outputs:
+    if dash == center:
+        raise ValueError("Dashboard and center must use different outputs")
+    clients = {}
+    retry = {}
+    previous = None
+    wifi = None
+    next_report = 0
+    try:
+        while True:
+            outputs = active_outputs()
+            link = read_status("/sys/class/net/wlan0/operstate")
+            if outputs != previous or link != wifi or time.monotonic() >= next_report:
+                temp = read_status("/sys/class/thermal/thermal_zone0/temp")
+                print(f"outputs={outputs} wlan0={link} cpu_millidegrees={temp}", flush=True)
+                wifi = link
+                next_report = time.monotonic() + 60
+            if outputs != previous:
+                previous = outputs
+                time.sleep(1)
+                continue
+            for output, proc in list(clients.items()):
+                if output not in outputs or proc.poll() is not None:
+                    stop(proc)
+                    del clients[output]
+                    # Sway can move the unplugged screen's empty workspace onto the dash.
+                    if output == center and dash in clients and dash in outputs:
+                        sway(f"[pid={clients[dash].pid}] focus")
+                    retry[output] = time.monotonic() + 2
+            for output in (dash, center):
+                if output not in outputs or output in clients or time.monotonic() < retry.get(output, 0):
+                    continue
+                role = "dashboard" if output == dash else "center"
+                if output == center:
+                    sway(f"input type:touch map_to_output {center}")
+                try:
+                    clients[output] = start(role, output)
+                except (RuntimeError, TimeoutError, subprocess.CalledProcessError) as error:
+                    print(f"{role} launch failed: {error}", file=sys.stderr)
+                    retry[output] = time.monotonic() + 10
             time.sleep(2)
-            if active_outputs() != outputs:
-                return
+    finally:
+        for proc in clients.values():
+            stop(proc)
 
 
 if __name__ == "__main__":
     try:
         main()
     finally:
-        # systemd restarts the whole session if a browser fails.
+        # systemd restarts the whole session if the supervisor fails.
         subprocess.run(["swaymsg", "exit"], check=False)

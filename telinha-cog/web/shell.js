@@ -26,7 +26,9 @@ class DashboardShell extends Component {
   render(_props, { screen }) {
     return html`
       <aside class="rail">
-        <div class="mark" aria-label="Telinha"></div>
+        ${this.props.initialScreen === "home"
+          ? html`<button class="mark" aria-label="Home" onClick=${() => this.navigate("home")}></button>`
+          : html`<div class="mark" aria-label="Telinha"></div>`}
         <nav aria-label="Screens">
           ${pages.map(({id, label, icon}) => html`
             <button key=${id} data-screen=${id} class=${screen === id ? "active" : ""}
@@ -36,7 +38,18 @@ class DashboardShell extends Component {
         </nav>
         <button id="theme" class="theme" aria-label="Switch appearance" onClick=${() => this.toggleTheme()}>◐</button>
       </aside>
-      <main>${pages.map(({id, Page}) => html`<${Page} key=${id} hidden=${screen !== id} />`)}</main>
+      <main>
+        ${screen === "home" && html`
+          <section id="home" class="screen">
+            <h1>Telinha</h1>
+            <div class="shortcuts">
+              ${pages.slice(1).map(({id, label, icon}) => html`
+                <button key=${id} onClick=${() => this.navigate(id)}>
+                  <span aria-hidden="true">${icon}</span>${label}
+                </button>`)}
+            </div>
+          </section>`}
+        ${pages.map(({id, Page}) => html`<${Page} key=${id} hidden=${screen !== id} />`)}</main>
       <${EntryDialog} />
     `;
   }

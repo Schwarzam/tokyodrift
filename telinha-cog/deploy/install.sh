@@ -7,6 +7,10 @@ if [ "$(id -u)" -ne 0 ]; then
     printf '%s\n' "Run with sudo after running npm ci in telinha-cog." >&2
     exit 1
 fi
+if [ "${1:-}" = "--dual" ]; then
+    command -v sway >/dev/null
+    /usr/bin/python3 -c "from PyQt6 import QtNetwork, QtWidgets"
+fi
 shared=../telinha/src/telinha
 test -f "$shared/telemetry_sources.py"
 test -f node_modules/leaflet/dist/leaflet.js
@@ -39,7 +43,6 @@ if [ ! -f /etc/polkit-1/rules.d/50-telinha-wifi.rules ]; then
 fi
 install -m 0644 deploy/telinha-cog-api.service deploy/telinha-cog.service /etc/systemd/system/
 if [ "${1:-}" = "--dual" ]; then
-    command -v sway >/dev/null
     install -D -m 0644 deploy/dual-display.conf /etc/systemd/system/telinha-cog.service.d/dual-display.conf
 fi
 systemctl daemon-reload

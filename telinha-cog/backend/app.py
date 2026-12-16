@@ -9,6 +9,7 @@ from time import monotonic
 from typing import Literal
 from urllib.error import HTTPError
 
+from anyio import CapacityLimiter, to_thread
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, WebSocket
 from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -34,6 +35,8 @@ wifi = Wifi()
 lookups = {"search": -100, "route": -100}
 demo_volume = {"level": 40, "muted": False}
 volume_lock = asyncio.Lock()
+# Base and traffic tiles share a budget independent of telemetry and controls.
+tile_workers = CapacityLimiter(4)
 
 
 @asynccontextmanager
@@ -366,25 +369,26 @@ def save_place(place: SavedPlace):
 
 
 @app.get("/tiles/{z}/{x}/{y}.png")
-def tile(z: int, x: int, y: int, request: Request):
+async def tile(z: int, x: int, y: int, request: Request):
     if not 0 <= z <= 19 or not (0 <= x < 1 << z and 0 <= y < 1 << z):
         raise HTTPException(404)
     validators = {key: request.headers[key] for key in ("If-None-Match", "If-Modified-Since")
                   if key in request.headers}
     try:
-        status, body, headers = maps.tile(z, x, y, validators)
+        status, body, headers = await to_thread.run_sync(
+            maps.tile, z, x, y, validators, limiter=tile_workers)
     except (OSError, ValueError):
         return Response(status_code=502)
     return Response(content=body, status_code=status, headers=headers)
 
 
 @app.get("/traffic/{z}/{x}/{y}.png")
-def traffic_tile(z: int, x: int, y: int):
+async def traffic_tile(z: int, x: int, y: int):
     headers = {"Cache-Control": "no-store"}
     if not maps.HERE_KEY or not 8 <= z <= 19 or not (0 <= x < 1 << z and 0 <= y < 1 << z):
         return Response(status_code=404, headers=headers)
     try:
-        image = maps.traffic_tile(z, x, y)
+        image = await to_thread.run_sync(maps.traffic_tile, z, x, y, limiter=tile_workers)
     except OSError as error:
         if isinstance(error, HTTPError):
             error.close()
