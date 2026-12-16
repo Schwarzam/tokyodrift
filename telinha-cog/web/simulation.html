@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Telinha · Dual display simulator</title>
+<style>
+  * { box-sizing: border-box }
+  body { margin:0; background:#101216; color:#d6dbe4; font:14px system-ui,sans-serif }
+  main { margin:auto; width:min(96vw, 1280px, 111vh); min-width:min(96vw,760px); padding:10px 0 }
+  header,section { display:flex; align-items:center; justify-content:space-between; height:36px }
+  strong { letter-spacing:.06em } a { color:#a9c7e9; text-decoration:none }
+  a:hover { text-decoration:underline }
+  b { color:#ffb45f; font-size:12px; letter-spacing:.12em }
+  div { overflow:hidden; margin:auto; background:black; outline:1px solid #393d45; border-radius:7px }
+  iframe { display:block; border:0; transform-origin:top left }
+  #driver { aspect-ratio:1280/400 }
+  #center { width:80%; aspect-ratio:1024/600 }
+  section { width:80%; margin:5px auto 0 }
+</style>
+<body>
+<main>
+  <header><strong>TELINHA &nbsp; <b>SIMULATION</b></strong><a target="_blank" href="/driver.html">Driver · 1280 × 400 ↗</a></header>
+  <div id="driver"><iframe title="Driver display" width="1280" height="400" src="/driver.html"></iframe></div>
+  <section><span>Center touchscreen</span><a target="_blank" href="/?display=center">1024 × 600 ↗</a></section>
+  <div id="center"><iframe title="Center display" width="1024" height="600" src="/?display=center"></iframe></div>
+</main>
+<script type="module" src="/simulation.js"></script>
+</html>
+</body>
+</html>

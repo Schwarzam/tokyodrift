@@ -1,3 +1,4 @@
+import { ClusterControls } from "./cluster.js";
 import { Component, render } from "/vendor/preact/preact.module.js";
 import { html, DashPage, MapsPage, MusicPage, PhonePage, WifiPage, EntryDialog } from "./pages.js";
 
@@ -41,7 +42,10 @@ class DashboardShell extends Component {
       <main>
         ${screen === "home" && html`
           <section id="home" class="screen">
-            <h1>Telinha</h1>
+            <div class="spread">
+              <h1>Telinha</h1>
+              <button class="primary" id="dash-controls" onClick=${() => this.navigate("dash")}>Dash & runs</button>
+            </div>
             <div class="shortcuts">
               ${pages.slice(1).map(({id, label, icon}) => html`
                 <button key=${id} onClick=${() => this.navigate(id)}>
@@ -49,7 +53,9 @@ class DashboardShell extends Component {
                 </button>`)}
             </div>
           </section>`}
-        ${pages.map(({id, Page}) => html`<${Page} key=${id} hidden=${screen !== id} />`)}</main>
+        ${pages.map(({id, Page}) => id === "dash" && this.props.initialScreen === "home"
+          ? screen === "dash" && html`<${ClusterControls} key="controls" />`
+          : html`<${Page} key=${id} hidden=${screen !== id} />`)}</main>
       <${EntryDialog} />
     `;
   }

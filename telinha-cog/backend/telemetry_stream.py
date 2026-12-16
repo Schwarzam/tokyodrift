@@ -1,6 +1,5 @@
 """Publish the latest dash frame at up to 20 Hz when a display is listening."""
 import asyncio
-from dataclasses import asdict
 from time import monotonic
 
 from fastapi import WebSocket, WebSocketDisconnect
@@ -18,8 +17,14 @@ class TelemetryStream:
         self.task = None
 
     def snapshot(self):
-        reading = self.source.read(monotonic() - self.started)
-        return {"simulation": self.simulation, "reading": asdict(reading) if reading else None}
+        elapsed = monotonic() - self.started
+        reading = self.source.read(elapsed)
+        if reading:
+            if "analog_temp" not in reading and "digital_temp" not in reading:
+                reading["analog_temp"] = reading["digital_temp"] = reading.get("coolant")
+            if reading.get("left_turn") or reading.get("right_turn"):
+                reading["turn_lit"] = reading.get("turn_pulses", False) or elapsed % 0.8 < 0.4
+        return {"simulation": self.simulation, "reading": reading}
 
     async def _sample(self):
         previous = None

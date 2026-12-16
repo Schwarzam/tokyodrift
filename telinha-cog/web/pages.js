@@ -1,28 +1,78 @@
+import { lamps } from "./lamps.js";
 import { h } from "/vendor/preact/preact.module.js";
 import htm from "/vendor/htm/htm.module.js";
 
 export const html = htm.bind(h);
 
-function Gauge({ field, label, unit, lead = false }) {
-  return html`<article class=${lead ? "lead gauge" : "gauge"}>
-    <label>${label}</label>
-    <div class="gauge-value"><strong id=${field}>—</strong> <small>${unit}</small></div>
-    <div class="gauge-track" aria-hidden="true"><span id=${field + "-fill"} style="transform: scaleX(0)"></span></div>
-  </article>`;
+const divisions = 80;
+// A steep rise from idle that flattens across the top of the cluster.
+function tachY(i) {
+  return 76 + 184 * (1 - i / divisions) ** 4;
+}
+
+function Tachometer() {
+  const ticks = Array.from({length: divisions + 1}, (_, i) => i);
+  return html`<g class="tach">
+    <defs>
+      <clipPath id="tach-window">
+        <rect id="rpm-fill" width="880" height="340" style="transform: scaleX(0)" />
+      </clipPath>
+      <g id="tach-bars">
+        ${ticks.slice(0, -1).map(i => html`<path key=${i} class=${i >= 70 ? "hot" : ""}
+          d=${`M${11*i + 1} ${tachY(i)} l9 ${tachY(i+1)-tachY(i)} v55 l-9 ${tachY(i)-tachY(i+1)} Z`} />`)}
+      </g>
+    </defs>
+    <g transform="translate(60 0)">
+      ${ticks.map(i => html`<g key=${i} transform=${`translate(${11*i} ${tachY(i)})`}
+          class=${i >= 70 ? "hot" : ""}>
+        <rect x="-1" y=${i % 5 ? -10 : -19} width=${i % 10 ? 2 : 4} height=${i % 5 ? 6 : 15} />
+        ${i % 10 === 0 && html`<text y="-26" class="tach-number">${i/10}</text>`}
+      </g>`)}
+      <use href="#tach-bars" opacity=".17" />
+      <g clip-path="url(#tach-window)"><use href="#tach-bars" /></g>
+    </g>
+    <text x="820" y="174" class="legend">×1000 RPM</text>
+  </g>`;
+}
+
+function Lamps() {
+  return html`<g stroke-width="3" stroke-linejoin="round" stroke-linecap="round">
+    ${lamps.map(([name, color, path], i) => html`<path key=${name} data-lamp=${name}
+      transform=${`translate(${315+i*66} 352)`} stroke=${color} fill=${name.endsWith("_turn") ? color : "none"}
+      d=${path}><title>${name.replaceAll("_", " ")}</title></path>`)}
+  </g>`;
+}
+
+function AuxiliaryGauge({field, label, unit, x}) {
+  return html`<g transform=${`translate(${x} 436)`}>
+    <text x="100" class="legend">${label}</text>
+    <text x="100" y="46" class="aux-value"><tspan id=${field}>—</tspan> ${unit}</text>
+    <rect y="62" width="200" height="13" opacity=".18" />
+    <rect id=${field + "-fill"} y="62" width="200" height="13" style="transform: scaleX(0)" />
+    ${Array.from({length: 19}, (_, i) => html`<rect key=${i} x=${10*(i+1)-1} y="61" width="3" height="15" fill="#090706" />`)}
+  </g>`;
 }
 
 export function DashPage({ hidden }) {
-  return html`<section id="dash" class="screen" hidden=${hidden}>
-      <header><h1>Dash</h1><p id="dash-status" class="status">Connecting</p></header>
-      <div class="dials">
-        <${Gauge} lead=${true} field="speed" label="Speed" unit="km/h" />
-        <${Gauge} lead=${true} field="rpm" label="Engine speed" unit="rpm" />
-      </div>
-      <div class="secondary">
-        <${Gauge} field="coolant" label="Coolant" unit="°C" />
-        <${Gauge} field="throttle" label="Throttle" unit="%" />
-        <${Gauge} field="fuel" label="Fuel" unit="%" />
-      </div>
+  return html`<section id="dash" class="screen" aria-label="Dash" hidden=${hidden}>
+    <svg viewBox="0 0 1000 540" width="100%" height="100%">
+      <${Tachometer} />
+      <g class="readouts">
+        <text id="dash-status" x="62" y="49">Connecting</text>
+        <text id="speed" x="490" y="316">—</text>
+        <text x="701" y="313" class="legend">km/h</text>
+        <text id="rpm" x="852" y="278">—</text>
+        <text x="852" y="313" class="legend">RPM</text>
+      </g>
+      <path d="M60 397 H940 M279 415 V511 M499 415 V511 M719 415 V511" stroke="#61371e" stroke-width="2" />
+      <${Lamps} />
+      <g class="auxiliary">
+        <${AuxiliaryGauge} field="analog_temp" label="Analog temp" unit="°C" x=${69} />
+        <${AuxiliaryGauge} field="digital_temp" label="Digital temp" unit="°C" x=${289} />
+        <${AuxiliaryGauge} field="throttle" label="Throttle" unit="%" x=${509} />
+        <${AuxiliaryGauge} field="fuel" label="Fuel" unit="%" x=${729} />
+      </g>
+    </svg>
   </section>`;
 }
 

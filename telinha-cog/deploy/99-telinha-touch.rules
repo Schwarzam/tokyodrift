@@ -1,0 +1,2 @@
+# Keep the WCH center touchscreen awake while connected.
+ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="1a86", ATTR{idProduct}=="e5e3", TEST=="power/control", ATTR{power/control}="on"

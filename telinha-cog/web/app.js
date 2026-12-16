@@ -1,3 +1,4 @@
+import { api } from "./api.js";
 import { animate, createAnimatable, stagger } from "/vendor/animejs/anime.esm.min.js";
 import { mountDashboard } from "./shell.js";
 
@@ -31,7 +32,7 @@ function reveal(element, offset = 0, delay = 0, opacity = 0.55) {
 }
 
 const pageTargets = {
-  dash: "header, .dials article, .secondary",
+  dash: ".readouts, .auxiliary",
   music: "header, .now-playing, .music-footer",
   phone: "header, .controls",
   wifi: "header, .network-overview article, #scan"
@@ -42,6 +43,10 @@ function revealPage(id) {
   const icon = document.querySelector(`[data-screen="${id}"] span`);
   reveal(icon, 4);
   const page = byId(id);
+  if (id === "dash" && !reducedMotion.matches) {
+    const numbers = page.querySelectorAll(".tach-number");
+    numbers.forEach((number, index) => reveal(number, 0, index * 38, 0.2));
+  }
   if (id === "map") {
     if (!page.classList.contains("is-navigating")) {
       reveal(byId("open-route"), 7);
@@ -66,7 +71,7 @@ document.addEventListener("click", event => {
   const control = event.target.closest("button, summary");
   if (!control || control.disabled || (kiosk || reducedMotion.matches) || !control.getClientRects().length) return;
   presses.get(control)?.revert();
-  control.style.setProperty("--tap-scale", "1");
+  control.style.setProperty("--tap-scale", "0.98");
   presses.set(control, animate(control, {
     "--tap-scale": [
       {to: 0.92, duration: 65, ease: "outQuad"},
@@ -78,21 +83,6 @@ document.addEventListener("click", event => {
     }
   }));
 }, {capture: true});
-
-async function api(path, data) {
-  const response = await fetch("/api" + path, data === undefined ? {} : {
-    method: "POST",
-    headers: {"Content-Type": "application/json", "X-Telinha-Request": "1"},
-    body: JSON.stringify(data)
-  });
-  if (!response.ok) {
-    const body = await response.json().catch(() => ({}));
-    const error = new Error(typeof body.detail === "string" ? body.detail : "Service unavailable.");
-    error.status = response.status;
-    throw error;
-  }
-  return response.json();
-}
 
 function item(label, action, disabled = false) {
   const button = document.createElement("button");
@@ -117,25 +107,33 @@ mountDashboard(next => {
   revealPage(screen);
   if (screen === "phone") refreshDevices();
   if (screen === "wifi") refreshNetwork();
-  if (screen === "dash") connectDash();
-  else stopDash();
+  stopDash();
+  connectDash();
   poll();
 }, screen);
 revealPage(screen);
 
 let dashSocket, retryDash, renderHandle, heartbeat, pendingFrame;
 const instruments = Object.entries({
-  speed: [0, 240], rpm: [0, 8000], coolant: [40, 135], throttle: [0, 100], fuel: [0, 100]
+  rpm: [0, 8000], analog_temp: [40, 135], digital_temp: [40, 135], throttle: [0, 100], fuel: [0, 100]
 }).map(([field, [min, max]]) => ({
   field, min, max, fraction: 0,
   meter: kiosk ? {scaleX: value => { byId(field + "-fill").style.transform = "scaleX(" + value + ")"; }} : createAnimatable(byId(`${field}-fill`), {scaleX: 160, ease: "outQuad"})
 }));
 
+const dashLamps = document.querySelectorAll("#dash [data-lamp]");
+
 function renderDash(frame) {
   const reading = frame?.reading;
+  for (const lamp of dashLamps) {
+    const key = lamp.dataset.lamp;
+    const enabled = reading?.[key] === true;
+    lamp.classList.toggle("lit", enabled && (!key.endsWith("_turn") || reading.turn_lit !== false));
+  }
+  text("speed", Number.isFinite(reading?.speed) ? Math.round(reading.speed) : "—");
   for (const instrument of instruments) {
     const {field, min, max, meter} = instrument;
-    const value = reading?.[field];
+    const value = reading?.[field] ?? (field.endsWith("_temp") ? reading?.coolant : undefined);
     text(field, value ?? "—");
     const available = Number.isFinite(value);
     const fraction = available ? Math.max(0, Math.min(1, (value - min) / (max - min))) : 0;
@@ -161,7 +159,7 @@ function stopDash() {
 }
 
 function connectDash() {
-  if (dashSocket || screen !== "dash" || document.hidden) return;
+  if (display === "center" || document.hidden || dashSocket || screen !== "dash") return;
   clearTimeout(retryDash);
   renderDash(null);
   const scheme = location.protocol === "https:" ? "wss:" : "ws:";

@@ -1,0 +1,5 @@
+{
+  "name": "S2000", "accent": "#ff9b36", "digits": "#ffb54e", "background": "#090706",
+  "tachRise": 160, "speedX": 450, "rpmX": 940, "lampsX": 162, "lampsY": 228,
+  "gauges": ["analog_temp", "digital_temp", "throttle", "fuel"]
+}

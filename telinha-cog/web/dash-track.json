@@ -1,0 +1,5 @@
+{
+  "name": "Track", "accent": "#4adbd5", "digits": "#ecffff", "background": "#061219",
+  "tachRise": 0, "speedX": 40, "rpmX": 500, "lampsX": 884, "lampsY": 181,
+  "gauges": ["throttle", "fuel", "analog_temp", "digital_temp"]
+}

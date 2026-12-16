@@ -1,3 +1,7 @@
 /vendor/
 /node_modules/
 /.env
+/.simulation/
+/.venv/
+/telinha-dev.zip
+__pycache__/

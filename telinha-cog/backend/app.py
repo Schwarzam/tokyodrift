@@ -2,7 +2,6 @@ import asyncio
 import json
 import os
 import sqlite3
-import sys
 from contextlib import asynccontextmanager, closing, suppress
 from pathlib import Path
 from time import monotonic
@@ -17,18 +16,20 @@ from pydantic import BaseModel, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from . import maps
+from .cluster import Cluster
+from .dash_input import DashInput
 from .telemetry_stream import TelemetryStream
 from .network_status import wireless_status
-from .hardware import Bluetooth, Gps, HardwareError, Wifi, ROOT, HELPERS, command
+from .hardware import Bluetooth, Gps, HardwareError, Wifi, ROOT, command
 
-# The same hardware helpers serve the Qt and Cog frontends.
-sys.path.insert(0, str(HELPERS))
-from telemetry_sources import SharedDashTelemetry, SimulatedSpeeduino
+from .simulation import SimulatedSpeeduino
 
 demo = os.environ.get("TELINHA_COG_DEMO") == "1"
 dash_file = os.environ.get("TELINHA_DASH_JSON")
-source = SharedDashTelemetry(dash_file) if dash_file else SimulatedSpeeduino()
+source = DashInput(dash_file) if dash_file else SimulatedSpeeduino()
 dash = TelemetryStream(source, simulation=dash_file is None)
+state_dir = Path(os.environ.get("STATE_DIRECTORY", Path.home() / ".local/state/telinha-cog"))
+cluster = Cluster(dash, ROOT / "web", state_dir / "runs")
 gps = Gps()
 bluetooth = Bluetooth()
 wifi = Wifi()
@@ -45,6 +46,7 @@ async def lifespan(_app):
     try:
         yield
     finally:
+        await cluster.stop()
         if gps_task:
             gps_task.cancel()
             with suppress(asyncio.CancelledError):
@@ -69,10 +71,11 @@ async def local_dashboard(request: Request, call_next):
     result.headers["X-Content-Type-Options"] = "nosniff"
     port = request.url.port or (443 if request.url.scheme == "https" else 80)
     socket_scheme = "wss" if request.url.scheme == "https" else "ws"
+    ancestors = "'self'" if demo else "'none'"
     result.headers["Content-Security-Policy"] = (
         "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; "
         f"connect-src 'self' {socket_scheme}://127.0.0.1:{port} {socket_scheme}://localhost:{port}; "
-        + "frame-ancestors 'none'; object-src 'none'; base-uri 'none'"
+        + f"frame-ancestors {ancestors}; object-src 'none'; base-uri 'none'"
     )
     if not request.url.path.startswith("/tiles/"):
         result.headers["Cache-Control"] = "no-store"
@@ -95,6 +98,7 @@ def local_action(x_telinha_request: str | None = Header(default=None)):
 
 
 write = [Depends(local_action)]
+app.include_router(cluster.routes(write))
 
 
 class WifiJoin(BaseModel):
@@ -183,7 +187,7 @@ def health():
 
 @app.get("/api/telemetry")
 def telemetry():
-    return dash.snapshot()
+    return cluster.frame()
 
 
 @app.websocket("/ws/telemetry")

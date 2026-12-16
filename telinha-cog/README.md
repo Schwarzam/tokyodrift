@@ -5,11 +5,94 @@ A separate center touchscreen prototype for the Raspberry Pi 4B. Cog runs the lo
 - **Preact and HTM** supply the component-based navigation shell and pages in `web/shell.js` and `web/pages.js`. They run from pinned local modules without a build step on the Pi.
 - **Leaflet** supplies touch pan, pinch-to-zoom, tile reuse, and route overlays.
 - **simple-keyboard** supplies the touchscreen keyboard for Wi-Fi passwords and address search. Both frontend libraries are served locally from pinned npm packages.
-- **FastAPI** serves the UI and exposes a loopback-only API. It reuses the original BlueZ agent, NetworkManager helper, and Speeduino telemetry sources without importing Qt. BlueZ handles phone discoverability, passkey confirmation, and AVRCP media commands. Playback stays on the phone. Phone and Music display the same live BlueZ connection. Music distinguishes a connected phone from active audio and shows the title, playback state, elapsed time, and duration when the phone exposes them over AVRCP.
+- **FastAPI** serves the UI and exposes a loopback-only API. It reuses the original BlueZ agent and NetworkManager helper without importing Qt. A local simulator provides development telemetry. BlueZ handles phone discoverability, passkey confirmation, and AVRCP media commands. Playback stays on the phone. Phone and Music display the same live BlueZ connection. Music distinguishes a connected phone from active audio and shows the title, playback state, elapsed time, and duration when the phone exposes them over AVRCP.
 - The map uses OpenStreetMap tiles, Photon address search, and Valhalla routing. For on-screen turn-by-turn guidance, choose a destination in **Maps**, then tap **Start navigation**. Telinha starts at the current GPS fix, centers the current position in a north-up 2.5D view, shows the distance to the next turn, and requests a new route if you go off course. **End** stops guidance.
 - With no internet, the dashboard, local keyboard, Bluetooth, Wi-Fi controls, GPS, and shared dash feed still work. A raster MBTiles pack adds offline map coverage. Route calculation and address search use online services.
 
-## Prepare
+## PC simulator and JavaScript dashboards
+
+Unzip `telinha-dev.zip` and open a terminal in the extracted `telinha-cog`
+folder next to `run.py`. Use Python 3.11 or newer with pip. The ZIP contains
+the frontend libraries and their licenses. A source checkout without `vendor/`
+needs Node.js and `npm ci --ignore-scripts` first.
+
+**Windows PowerShell**
+
+```powershell
+py -3 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe run.py --simulation
+```
+
+**macOS or Linux**
+
+```sh
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python run.py --simulation
+```
+
+On later launches repeat just the last command. Open
+[the simulator](http://127.0.0.1:8766/simulation.html) if the browser does
+not open. The top panel is the 1280×400 driver display. Below it, tap
+**Dash & runs** on the 1024×600 center display. Switch between S2000,
+Track and Orbit, start a recording, then stop and select a plot channel.
+Each screen has a link to open it at full size in its own tab.
+The server binds to this computer only. Use `--port 9000` to choose another
+port, `--no-browser` to skip automatic opening, and Ctrl+C to stop.
+
+The simulator ignores the vehicle feed and saves runs and layout selection
+inside `.simulation/`. Phone, Wi-Fi, audio and instrument readings are
+simulated. GPS has no fix. Maps, searches and routes can use online services.
+
+### Build a dashboard
+
+1. Copy `web/dash-orbit.json` and `web/dash-orbit.js` to
+   `web/dash-night.json` and `web/dash-night.js`. Keep the stems identical.
+   Use lowercase letters, digits, hyphens or underscores.
+2. Set the JSON to `{"name":"Night","accent":"#87ccff"}`. The accent is
+   used by the selector. The JS file owns the entire driver screen.
+3. Restart the server to discover a new pair. Select **Night** on the
+   center display. For further JS edits just refresh the simulator page.
+4. Replace the example with your own HTML, CSS, SVG, Canvas or animation.
+   The host calls `mount(root, layout)` once per selection. It passes a
+   ShadowRoot and the parsed manifest. Return a synchronous `update(frame)`
+   and an optional `destroy()` to cancel timers, animations and listeners.
+   Avoid untrusted modules because these run with the app's API access.
+
+Minimal example for the JS file:
+
+```js
+export function mount(root, layout) {
+  const speed = document.createElement("output");
+  speed.style.cssText = "display:grid;place-items:center;height:100%;font:bold 110px monospace";
+  speed.style.color = layout.accent;
+  root.append(speed);
+  return {
+    update({reading}) {
+      speed.textContent = (reading?.speed ?? "—") + " km/h";
+    }
+  };
+}
+```
+
+Frames from `/api/telemetry` arrive at about 8 Hz. Each has `layout`,
+`recording`, `simulation`, and `reading`. A null reading means unavailable.
+The signal names are listed below under Raspberry Pi dashboard inputs.
+Use `reading.turn_lit` for the blink phase. The helpers in `web/drawing.js`
+draw the six lamps, status and labels. Orbit shows a full instrument example
+with animated dials. Anime.js is also available via
+`import { animate } from "/vendor/animejs/anime.esm.min.js"`.
+Keep JS, JSON, CSS and HTML files directly inside `web/` for packaging.
+
+Run `python package_dev.py` with your environment's Python to rebuild
+`telinha-dev.zip`. It includes app sources, tests and browser dependencies.
+It excludes credentials in `.env`, Git history, the virtual environment and
+recorded runs. Check any custom source files for secrets before sharing.
+PC simulation needs no other checkout. Raspberry Pi hardware installation
+still needs the sibling Linux helpers described below.
+
+## Prepare the Raspberry Pi
 
 Run from `telinha-cog`. Keep the sibling `telinha` directory available at install time for the shared Linux helpers.
 
@@ -95,7 +178,11 @@ The existing GPIO NEO‑6M setup stays with `gpsd`. Cog reads position from its 
 
 ## Dual HDMI kiosk
 
-The optional Sway session runs a native PyQt6 gauge window and one Cog browser.
+The optional Sway session runs the center in Cog. For the driver display,
+S2000 and Track default to native PyQt6. Selecting a JS dashboard starts a
+separate Cog process for the driver. Switching between native and JS clients
+can briefly blank the driver screen while the supervisor replaces the process.
+Switching between JS dashboards reuses the same browser.
 The gauge window caches a 1280×400 background and repaints only changed gauges. It reads
 the local telemetry API up to eight times per second, skips identical frames
 and clears readings on failure. The center browser disables decorative motion
@@ -137,4 +224,69 @@ To restore direct DRM mode, remove only the dual-display override and restart.
 sudo rm /etc/systemd/system/telinha-cog.service.d/dual-display.conf
 sudo systemctl daemon-reload
 sudo systemctl restart telinha-cog.service
+```
+
+### Raspberry Pi dashboard inputs
+
+Set `TELINHA_DASH_JSON` to a readable file that the Pi publisher replaces atomically.
+Publish a complete JSON object on each update, at least once per second.
+The API clears data older than two seconds. Example frame with temperatures in °C,
+speed in km/h, engine speed in RPM and throttle and fuel in percent:
+
+```json
+{
+  "speed": 72, "rpm": 3200, "throttle": 28, "fuel": 66,
+  "analog_temp": 88.5, "digital_temp": 91,
+  "left_turn": true, "right_turn": false, "turn_pulses": false,
+  "low_beam": true, "high_beam": false,
+  "battery_warning": false, "oil_warning": false
+}
+```
+
+Send calibrated temperatures. If both temperatures are absent, the legacy
+`coolant` value supplies both displays. Each lamp accepts a JSON boolean.
+Missing or invalid lamp values appear dim, so a dim icon alone cannot confirm
+that the sensor is connected. With steady turn flags, both arrows share a
+400 ms on / 400 ms off cycle. Set `turn_pulses` to true when the Pi already
+reports the flashing state. The dashboard reads the file and does not configure GPIO.
+
+### Driver layouts and run history
+
+In dual-display mode open **Home → Dash & runs** on the center screen.
+Tap **S2000** or **Track** to change the driver display on its next
+telemetry refresh. Selection persists across boots. Use `/driver.html` to preview the selected layout in a browser. The older
+`/?display=dashboard` page remains a fixed web S2000 preview.
+
+Tap **Record run** and use any other center page. **REC** stays visible on the
+driver display. Return to **Dash → Stop & save**, choose a run, then choose a
+channel. The horizontal axis is elapsed seconds. Simulated runs are marked
+**Sim**. Without a live feed configured, the driver display cycles its lamps.
+
+The API samples at about 10 Hz for up to one hour per run. Files are stored
+under `$STATE_DIRECTORY/runs` (normally `/var/lib/telinha-cog/runs`).
+Each JSONL file begins with the start time in Unix milliseconds and simulation
+flag. Following lines are pairs of elapsed seconds and the full reading or
+`null` during outages. Long plots use a reduced set of samples retaining
+channel extrema. The original files stay at full resolution until removed.
+Restarting the API ends recording.
+
+#### Add a native layout
+
+For a JS dashboard use the PC instructions above. A matching JS file takes precedence over native layout settings.
+
+1. Copy `web/dash-track.json` to e.g. `web/dash-night.json`. Use a unique
+   lowercase filename with letters, digits, hyphens or underscores.
+2. Change `name`, the three hex colors and the order of the four `gauges`.
+   Coordinates are pixels on a 1280×400 canvas. The speed area is 420×144
+   at y=135, RPM is 280×115 at y=145, and lamps occupy 288×36.
+   Use `tachRise: 0` for a straight tach with status below the lamps, or
+   start from S2000 for a curved tach with status at top left. Check for
+   overlap when moving elements. New gauge shapes require changes in
+   `deploy/dashboard.py`.
+3. Install the new file and reload the catalog by restarting the services
+   between runs. The center menu discovers the layout automatically.
+
+```sh
+sudo install -m 0644 web/dash-night.json /opt/telinha-cog/web/
+sudo systemctl restart telinha-cog-api.service telinha-cog.service
 ```

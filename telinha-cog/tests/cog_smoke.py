@@ -36,9 +36,50 @@ function typeOnKeyboard(value) {
   }
 }
 async function run() {
+  if (location.pathname === '/simulation.html') {
+    const center = () => find('#center iframe').contentDocument;
+    const driver = () => find('#driver iframe').contentDocument;
+    const canvas = () => driver()?.querySelector('main div')?.shadowRoot?.querySelector('canvas');
+    await waitFor(() => center()?.querySelector('#dash-controls') && canvas());
+    center().querySelector('#dash-controls').click();
+    for (const key of ['orbit', 'track', 's2000']) {
+      const old = canvas();
+      const select = () => center().querySelector('[data-layout="' + key + '"]');
+      await waitFor(() => select() && !select().disabled);
+      select().click();
+      await waitFor(() => select().getAttribute('aria-pressed') === 'true' && canvas() && canvas() !== old);
+      if (!driver().querySelector('#error').hidden || canvas().width !== 1280)
+        throw new Error("Driver render failed for " + key);
+    }
+    return 0;
+  }
   if (location.search === '?display=center') {
     await waitFor(() => find('#home .shortcuts button'));
     if (find('#basemap .leaflet-pane')) throw new Error('Map started on Home');
+    click('#dash-controls');
+    await waitFor(() => find('[data-layout="track"]'));
+    if (find('#speed')) throw new Error('Center should only show controls');
+    click('[data-layout="track"]');
+    await waitFor(() => find('[data-layout="track"][aria-pressed="true"]'));
+    const frame = await (await fetch('/api/telemetry')).json();
+    if (frame.layout.name !== 'Track') throw new Error('Driver layout did not change');
+    click('#record-run');
+    await waitFor(() => find('#record-run').textContent.includes('Stop'));
+    click('button.mark');
+    await waitFor(() => find('#home'));
+    await pause(450);
+    click('[data-screen="dash"]');
+    await waitFor(() => find('#record-run')?.textContent.includes('Stop'));
+    click('#record-run');
+    await waitFor(() => find('.run-plot'));
+    const channel = find('[aria-label="Plot channel"]');
+    channel.value = 'rpm';
+    channel.dispatchEvent(new Event('change'));
+    await waitFor(() => find('.run-plot').getAttribute('aria-label').includes('RPM'));
+    click('[data-layout="s2000"]');
+    await waitFor(() => find('[data-layout="s2000"][aria-pressed="true"]'));
+    click('button.mark');
+    await waitFor(() => find('#home'));
     click('#home .shortcuts button');
     await waitFor(() => find('#basemap .leaflet-pane'));
     click('button.mark');
@@ -49,6 +90,8 @@ async function run() {
   }
   await waitFor(() => find('#speed').textContent !== '—');
   await waitFor(() => parseFloat(find('#rpm-fill').style.transform.split('scaleX(')[1]) > 0);
+  await waitFor(() => find("#analog_temp").textContent !== "—" && find("#digital_temp").textContent !== "—");
+  if (document.querySelectorAll("#dash [data-lamp]").length !== 6) throw new Error("Missing dash lamps");
   let rpm = find('#rpm').textContent, updates = 0;
   const observer = new MutationObserver(() => {
     const next = find('#rpm').textContent;
@@ -248,9 +291,12 @@ def serve():
         position = await request.json()
 
 
+    @host.get("/simulation.html")
     @host.get("/")
-    async def index():
-        page = (ROOT / "web/index.html").read_text()
+    async def index(request: Request):
+        if "--simulation" in sys.argv and request.url.path == "/":
+            return HTMLResponse((ROOT / "web/index.html").read_text())
+        page = (ROOT / "web" / (request.url.path.strip("/") or "index.html")).read_text()
         body = page.replace("</body>", '<script type="module" src="/smoke.js"></script></body>')
         return HTMLResponse(body, headers={"Content-Security-Policy":
             f"default-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' ws://127.0.0.1:{PORT}"})
@@ -273,7 +319,7 @@ def serve():
 
 def run():
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp:
-        api = subprocess.Popen([sys.executable, __file__, "--server"], cwd=ROOT,
+        api = subprocess.Popen([sys.executable, __file__, "--server", *sys.argv[1:]], cwd=ROOT,
                                env=dict(os.environ, TELINHA_COG_DEMO="1",
                                         STATE_DIRECTORY=temp, PYTHONPATH=str(ROOT)))
         cog = None
@@ -287,8 +333,9 @@ def run():
             else:
                 raise RuntimeError("FastAPI did not start")
             env = dict(os.environ, XDG_RUNTIME_DIR=temp, XDG_CACHE_HOME=temp, XDG_DATA_HOME=temp)
+            page = "/simulation.html" if "--simulation" in sys.argv else "?display=center" if "--center" in sys.argv else ""
             cog = subprocess.Popen(["dbus-run-session", "--", "cog", "-P", "headless",
-                                    "--webprocess-failure=exit", URL + ("?display=center" if "--center" in sys.argv else "")], env=env,
+                                    "--webprocess-failure=exit", URL + page], env=env,
                                    start_new_session=True)
             for _ in range(110):
                 with urlopen(URL + "/smoke-result", timeout=2) as reply:
@@ -296,8 +343,11 @@ def run():
                 if result:
                     if not result.get("ok"):
                         raise RuntimeError(result.get("error"))
+                    if "--simulation" in sys.argv:
+                        print("Dual simulator switched between Orbit, Track and S2000.")
+                        return
                     if "--center" in sys.argv:
-                        print("Center home, deferred Maps, return home and Wi-Fi passed.")
+                        print("Center home, driver layouts, run recording and plots, deferred Maps, return home and Wi-Fi passed.")
                         return
                     print(f"Cog: {result['updates']} visible RPM updates in 1.05 seconds. "
                           "Wi-Fi keyboard, address search, 2.5D navigation, rerouting, media, and volume also passed.")
