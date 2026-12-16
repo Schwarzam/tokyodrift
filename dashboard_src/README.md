@@ -1,5 +1,7 @@
 # Telinha Cog
 
+**Start here** · [Run both screens on a PC](#pc-simulator-and-javascript-dashboards) · [Create a JavaScript dashboard](#build-a-dashboard) · [Share your changes](#share-your-changes)
+
 A separate center touchscreen prototype for the Raspberry Pi 4B. Cog runs the local UI in WPE WebKit. Its DRM plugin is intended for fullscreen use without a desktop or Wayland compositor. The current Qt dashboard stays installed while you evaluate this build.
 
 - **Preact and HTM** supply the component-based navigation shell and pages in `web/shell.js` and `web/pages.js`. They run from pinned local modules without a build step on the Pi.
@@ -11,10 +13,10 @@ A separate center touchscreen prototype for the Raspberry Pi 4B. Cog runs the lo
 
 ## PC simulator and JavaScript dashboards
 
-Unzip `telinha-dev.zip` and open a terminal in the extracted `telinha-cog`
-folder next to `run.py`. Use Python 3.11 or newer with pip. The ZIP contains
-the frontend libraries and their licenses. A source checkout without `vendor/`
-needs Node.js and `npm ci --ignore-scripts` first.
+Use Python 3.11 or newer with pip. Run the commands below from the folder containing `run.py`.
+
+- **Developer ZIP** — Extract `telinha-dev.zip` and open `telinha-cog/`. Browser libraries are included, so you only need Python and a browser.
+- **Git checkout** — Open `dashboard_src/`. Install Node.js and run `npm ci --ignore-scripts` once to install the browser libraries.
 
 **Windows PowerShell**
 
@@ -85,8 +87,18 @@ with animated dials. Anime.js is also available via
 `import { animate } from "/vendor/animejs/anime.esm.min.js"`.
 Keep JS, JSON, CSS and HTML files directly inside `web/` for packaging.
 
-Run `python package_dev.py` with your environment's Python to rebuild
-`telinha-dev.zip`. It includes app sources, tests and browser dependencies.
+### Share your changes
+
+To share just your dashboard, send the matching JS and JSON files along with any custom dependencies. Your friend can copy them into `web/`, restart the simulator and select the dashboard under **Dash & runs**.
+
+To share the whole app, run the command for your platform from the same folder as `run.py`.
+
+| Platform | Build command |
+| --- | --- |
+| Windows PowerShell | `.\.venv\Scripts\python.exe package_dev.py` |
+| macOS or Linux | `.venv/bin/python package_dev.py` |
+
+Send the resulting `telinha-dev.zip` next to `run.py`. It includes app sources, tests and browser dependencies.
 It excludes credentials in `.env`, Git history, the virtual environment and
 recorded runs. Check any custom source files for secrets before sharing.
 PC simulation needs no other checkout. Raspberry Pi hardware installation
@@ -94,7 +106,7 @@ still needs the sibling Linux helpers described below.
 
 ## Prepare the Raspberry Pi
 
-Run from `telinha-cog`. Keep the sibling `telinha` directory available at install time for the shared Linux helpers.
+Run from the folder containing `run.py`. Keep the sibling `telinha` directory available at install time for the shared Linux helpers.
 
 ```sh
 sudo apt install cog python3-fastapi python3-uvicorn python3-wsproto python3-dbus python3-gi \
