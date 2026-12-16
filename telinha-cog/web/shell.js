@@ -10,7 +10,7 @@ const pages = [
 ];
 
 class DashboardShell extends Component {
-  state = { screen: "dash" };
+  state = { screen: this.props.initialScreen };
 
   navigate(next) {
     if (next !== this.state.screen)
@@ -42,7 +42,7 @@ class DashboardShell extends Component {
   }
 }
 
-export function mountDashboard(onNavigate) {
+export function mountDashboard(onNavigate, initialScreen) {
   document.documentElement.dataset.theme = localStorage.getItem("telinha.theme") === "light" ? "light" : "dark";
-  render(html`<${DashboardShell} onNavigate=${onNavigate} />`, document.getElementById("app"));
+  render(html`<${DashboardShell} initialScreen=${initialScreen} onNavigate=${onNavigate} />`, document.getElementById("app"));
 }

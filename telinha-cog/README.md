@@ -92,3 +92,37 @@ Set these in `/etc/default/telinha-cog` and restart the API and kiosk after chan
 The existing GPIO NEO‑6M setup stays with `gpsd`. Cog reads position from its local socket. The defaults for search and routing use public demo services intended for light use. The map proxies conditional tile requests and retains the source's HTTP cache headers. Use an authorized MBTiles pack for offline coverage.
 
 [Cog DRM backend](https://igalia.github.io/cog/platform-drm.html) · [Leaflet](https://github.com/Leaflet/Leaflet) · [simple-keyboard](https://github.com/hodgef/simple-keyboard) · [BlueZ](https://github.com/bluez/bluez) · [Photon](https://github.com/komoot/photon) · [Valhalla](https://valhalla.github.io/valhalla/)
+
+## Dual HDMI kiosk
+
+The optional Sway session runs two fullscreen Cog windows against one API.
+HDMI-A-1 is the Waveshare dashboard, rotated 270° from 400×1280 to 1280×400.
+HDMI-A-2 is the 1024×600 center panel (forced because EDID can be unavailable). Touch is mapped to the center panel,
+which opens Maps and retains all tabs. Each window has separate browser storage.
+Preview the roles with `/?display=dashboard` and `/?display=center` on the API.
+
+After **Prepare**, run from this directory with both displays connected.
+This restarts the kiosk and keeps dual mode enabled on subsequent boots.
+
+```sh
+sudo apt-get install --no-install-recommends sway seatd
+sudo sh deploy/install.sh --dual
+sudo systemctl restart telinha-cog-api.service telinha-cog.service
+sudo systemctl enable telinha-cog.service
+```
+
+Verify the gauges remain visible when changing center tabs. If the dash is
+upside down, change 270 to 90 in `deploy/dual.conf` and reinstall with
+`--dual`. If swapping cables, also swap both connector names in that file
+and set `TELINHA_DASH_OUTPUT=HDMI-A-2` and `TELINHA_CENTER_OUTPUT=HDMI-A-1`
+in `/etc/default/telinha-cog`. Restart the kiosk after changes.
+With one active output at startup the full tabbed UI opens on it.
+Restart the kiosk after connecting or disconnecting a display.
+
+To restore direct DRM mode, remove only the dual-display override and restart.
+
+```sh
+sudo rm /etc/systemd/system/telinha-cog.service.d/dual-display.conf
+sudo systemctl daemon-reload
+sudo systemctl restart telinha-cog.service
+```

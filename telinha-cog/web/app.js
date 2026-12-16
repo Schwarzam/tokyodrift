@@ -8,13 +8,14 @@ const text = (id, value) => {
   if (element.textContent !== next) element.textContent = next;
 };
 const bind = (id, action) => byId(id).addEventListener("click", action);
+const kiosk = new URLSearchParams(location.search).has("display");
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
 const reveals = new WeakMap();
 const presses = new WeakMap();
 
 function reveal(element, offset = 0, delay = 0, opacity = 0.55) {
   reveals.get(element)?.revert();
-  if (reducedMotion.matches) return;
+  if ((kiosk || reducedMotion.matches)) return;
   reveals.set(element, animate(element, {
     opacity: [opacity, 1],
     ...(offset && {translateY: [offset, 0]}),
@@ -62,7 +63,7 @@ function revealRows(id) {
 
 document.addEventListener("click", event => {
   const control = event.target.closest("button, summary");
-  if (!control || control.disabled || reducedMotion.matches || !control.getClientRects().length) return;
+  if (!control || control.disabled || (kiosk || reducedMotion.matches) || !control.getClientRects().length) return;
   presses.get(control)?.revert();
   control.style.setProperty("--tap-scale", "1");
   presses.set(control, animate(control, {
@@ -100,7 +101,9 @@ function item(label, action, disabled = false) {
   return button;
 }
 
-let screen = "dash";
+const display = new URLSearchParams(location.search).get("display");
+document.documentElement.dataset.display = display || "single";
+let screen = display === "center" ? "map" : "dash";
 let polling = false;
 let mapStart = [20, 0, 2];
 
@@ -114,7 +117,7 @@ mountDashboard(next => {
   if (screen === "dash") connectDash();
   else stopDash();
   poll();
-});
+}, screen);
 revealPage(screen);
 
 let dashSocket, retryDash, renderHandle, heartbeat, pendingFrame;
@@ -122,7 +125,7 @@ const instruments = Object.entries({
   speed: [0, 240], rpm: [0, 8000], coolant: [40, 135], throttle: [0, 100], fuel: [0, 100]
 }).map(([field, [min, max]]) => ({
   field, min, max, fraction: 0,
-  meter: createAnimatable(byId(`${field}-fill`), {scaleX: 160, ease: "outQuad"})
+  meter: kiosk ? {scaleX: value => { byId(field + "-fill").style.transform = "scaleX(" + value + ")"; }} : createAnimatable(byId(`${field}-fill`), {scaleX: 160, ease: "outQuad"})
 }));
 
 function renderDash(frame) {
@@ -135,7 +138,7 @@ function renderDash(frame) {
     const fraction = available ? Math.max(0, Math.min(1, (value - min) / (max - min))) : 0;
     if (fraction !== instrument.fraction) {
       instrument.fraction = fraction;
-      meter.scaleX(fraction, available && !reducedMotion.matches ? 160 : 0);
+      meter.scaleX(fraction, available && !(kiosk || reducedMotion.matches) ? 160 : 0);
     }
   }
   text("dash-status", !frame ? "Connecting" : !reading ? "Dash data unavailable"
@@ -145,7 +148,8 @@ function renderDash(frame) {
 function stopDash() {
   clearTimeout(retryDash);
   clearTimeout(heartbeat);
-  cancelAnimationFrame(renderHandle);
+  if (kiosk) clearTimeout(renderHandle);
+  else cancelAnimationFrame(renderHandle);
   renderHandle = null;
   pendingFrame = null;
   const socket = dashSocket;
@@ -171,7 +175,7 @@ function connectDash() {
     resetTimeout();
     pendingFrame = JSON.parse(event.data);
     if (renderHandle === null || renderHandle === undefined)
-      renderHandle = requestAnimationFrame(() => {
+      renderHandle = (kiosk ? callback => setTimeout(callback, 125) : requestAnimationFrame)(() => {
         renderHandle = null;
         if (pendingFrame) renderDash(pendingFrame);
       });
@@ -336,7 +340,7 @@ let musicMotion = [];
 function syncMusicMotion() {
   const playing = screen === "music" && !document.hidden && Boolean(timeline?.playing);
   record.dataset.playing = String(playing);
-  if (!playing || reducedMotion.matches) {
+  if (!playing || (kiosk || reducedMotion.matches)) {
     for (const animation of musicMotion) animation.pause();
     return;
   }
@@ -357,7 +361,7 @@ function syncMusicMotion() {
 
 reducedMotion.addEventListener("change", () => {
   syncMusicMotion();
-  if (reducedMotion.matches) {
+  if ((kiosk || reducedMotion.matches)) {
     for (const {meter, fraction} of instruments) meter.scaleX(fraction, 0);
   }
 });
@@ -582,7 +586,7 @@ api("/health").then(data => {
 function showMap() {
   if (!map) {
     const [lat, lon, zoom] = mapStart;
-    map = L.map("basemap", {zoomControl: false, attributionControl: false}).setView([lat, lon], zoom);
+    map = L.map("basemap", {fadeAnimation: !kiosk, zoomAnimation: !kiosk, zoomControl: false, attributionControl: false}).setView([lat, lon], zoom);
     L.tileLayer("/tiles/{z}/{x}/{y}.png", {
       maxZoom: 19, keepBuffer: 3, updateWhenIdle: true, updateWhenZooming: false
     }).addTo(map);
@@ -1038,7 +1042,7 @@ async function gpsState() {
       radius: 9, color: "#fff", weight: 3, fillColor: "#168786", fillOpacity: 1,
       className: "gps-position", interactive: false
     }).addTo(map);
-    else positionMarker.setLatLng(gps);
+    else if (!positionMarker.getLatLng().equals(gps)) positionMarker.setLatLng(gps);
     positionMap(gps);
     updateStep(gps);
   } catch (error) {
@@ -1070,3 +1074,4 @@ setInterval(poll, 1200);
 setInterval(() => { if (screen === "music" && timeline?.playing) paintTimeline(); }, 250);
 setInterval(() => { if (screen === "wifi") refreshNetwork(); }, 4000);
 connectDash();
+if (screen === "map") showMap();

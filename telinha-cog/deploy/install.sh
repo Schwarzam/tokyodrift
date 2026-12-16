@@ -21,7 +21,7 @@ install -d "$target/backend" "$target/shared" "$target/web" "$target/deploy" \
 install -m 0644 backend/*.py "$target/backend/"
 install -m 0644 "$shared/bluetooth_agent.py" "$shared/wifi_backend.py" "$shared/telemetry_sources.py" "$target/shared/"
 install -m 0644 web/* "$target/web/"
-install -m 0644 deploy/wait_api.py "$target/deploy/"
+install -m 0644 deploy/dashboard.py deploy/displays.py deploy/dual.conf deploy/wait_api.py "$target/deploy/"
 install -m 0644 node_modules/leaflet/LICENSE node_modules/leaflet/dist/leaflet.js \
     node_modules/leaflet/dist/leaflet.css "$target/vendor/leaflet/"
 install -m 0644 node_modules/leaflet/dist/images/* "$target/vendor/leaflet/images/"
@@ -38,4 +38,8 @@ if [ ! -f /etc/polkit-1/rules.d/50-telinha-wifi.rules ]; then
     install -m 0644 ../telinha/deploy/50-telinha-wifi.rules /etc/polkit-1/rules.d/
 fi
 install -m 0644 deploy/telinha-cog-api.service deploy/telinha-cog.service /etc/systemd/system/
+if [ "${1:-}" = "--dual" ]; then
+    command -v sway >/dev/null
+    install -D -m 0644 deploy/dual-display.conf /etc/systemd/system/telinha-cog.service.d/dual-display.conf
+fi
 systemctl daemon-reload

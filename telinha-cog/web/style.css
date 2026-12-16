@@ -230,3 +230,17 @@ dialog::backdrop { background: #07111ccc; }
 .ip-list li { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
 .ip-list code { font-size: 20px; color: var(--text); }
 .ip-list span { color: var(--muted); font-size: 13px; }
+
+/* Dedicated instrument display, including the rotated 1280 × 400 panel. */
+[data-display="dashboard"] #app { grid-template-columns: 1fr; }
+[data-display="dashboard"] .rail { display: none; }
+[data-display="dashboard"] #dash {
+  display: grid;
+  grid-template-rows: auto 1.45fr 1fr;
+  gap: 2vh;
+}
+[data-display="dashboard"] #dash header,
+[data-display="dashboard"] .dials { margin: 0; }
+[data-display="dashboard"] .gauge { align-content: space-evenly; }
+[data-display="dashboard"] .lead strong { font-size: min(21vh, 13vw); }
+[data-display="dashboard"] .secondary strong { font-size: min(10vh, 7vw); }
